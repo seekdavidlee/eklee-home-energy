@@ -1,0 +1,15 @@
+**
+!Directory.Build.targets
+!Eklee.HomeEnergy/
+Eklee.HomeEnergy/**
+!Eklee.HomeEnergy/*.csproj
+!Eklee.HomeEnergy/*.cs
+!Eklee.HomeEnergy/appsettings.json
+!Eklee.HomeEnergy.UI/
+Eklee.HomeEnergy.UI/**
+!Eklee.HomeEnergy.UI/package*.json
+!Eklee.HomeEnergy.UI/index.html
+!Eklee.HomeEnergy.UI/tsconfig.json
+!Eklee.HomeEnergy.UI/vite.config.ts
+!Eklee.HomeEnergy.UI/src/
+!Eklee.HomeEnergy.UI/src/**

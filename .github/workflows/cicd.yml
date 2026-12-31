@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main, 'release/*']
+  workflow_call:
+    inputs:
+      ref:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Check release metadata
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: bash .github/scripts/check-version.sh "$BRANCH"
+      - name: Test repository automation
+        shell: pwsh
+        run: |
+          & ./.github/skills/tests/Test-CommitAndPush.ps1
+          & ./.github/skills/tests/Test-ReleaseVersion.ps1
+      - name: Build and smoke-test the service
+        run: |
+          docker build -t home-energy:ci .
+          bash .github/scripts/smoke-test.sh home-energy:ci
