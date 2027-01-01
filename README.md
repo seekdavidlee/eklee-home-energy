@@ -32,7 +32,7 @@ serves both the compiled UI and the API from the same origin.
 
 ## Deployment and sign-in
 
-For an Ubuntu branch preview with direct HTTPS and automatic image refresh,
+For an Ubuntu branch preview with Docker-based Caddy and automatic image refresh,
 use the [Docker Compose setup](./Docker/README.md).
 
 1. Register a single-tenant Microsoft Entra ID application. Add a **Web**
@@ -43,8 +43,9 @@ use the [Docker Compose setup](./Docker/README.md).
    the admin screen or APIs. Role changes take effect after a new local
    session; sessions expire after one hour. **Sign out** ends the local
    session, not the Microsoft browser session.
-2. Provide a TLS certificate and private key for Kestrel. Also provide a
-   separate password-protected RSA PFX and its password file for encrypting
+2. For a direct HTTPS deployment, provide a TLS certificate and private key
+   for Kestrel. For either deployment, provide a separate password-protected
+   RSA PFX and its password file for encrypting
    the ASP.NET Core Data Protection keys. Mount these files and the Entra
    client secret file read-only. Give the container user access without
    granting access to other host users. Keep secrets out of client builds,
@@ -72,10 +73,13 @@ docker run -d --name home-energy -p 8443:8443 \
   home-energy:local
 ```
 
-HTTPS must reach Kestrel itself. An HTTP upstream behind TLS termination,
-including one with an `X-Forwarded-Proto` header, cannot use integration keys
-or sign in. With no Entra settings, the app still serves its connectivity
-page and health endpoint, but browser sign-in and administration are disabled.
+By default, sign-in and integration-key requests require HTTPS directly to
+Kestrel. To use TLS termination instead, follow the
+[Caddy setup](./Docker/README.md). Home Energy accepts a single
+`X-Forwarded-Proto: https` value only from the socket peer configured in
+`ReverseProxy__TrustedAddress`. Do not expose the HTTP backend outside the
+trusted Docker network. With no Entra settings, the app still serves its
+connectivity page and health endpoint, but sign-in and administration are disabled.
 
 ## Settings and integration keys
 

@@ -4,14 +4,14 @@ services:
   branch:
     image: ${PREVIEW_IMAGE:-ghcr.io/seekdavidlee/eklee-home-energy:preview-branch}
     restart: unless-stopped
-    ports:
-      - "${PREVIEW_BIND_IP:?Set PREVIEW_BIND_IP}:${PREVIEW_HTTPS_PORT:-18443}:8443"
+    networks:
+      caddy:
+        aliases:
+          - home-energy-preview-branch
     environment:
-      ASPNETCORE_HTTP_PORTS: ""
-      ASPNETCORE_URLS: https://+:8443
+      ASPNETCORE_HTTP_PORTS: "8080"
       AllowedHosts: ${PREVIEW_DOMAIN:?Set PREVIEW_DOMAIN}
-      Kestrel__Certificates__Default__Path: /run/home-energy/tls.pem
-      Kestrel__Certificates__Default__KeyPath: /run/home-energy/tls-key.pem
+      ReverseProxy__TrustedAddress: ${PREVIEW_CADDY_IP:?Set PREVIEW_CADDY_IP}
       Entra__TenantId: ${PREVIEW_TENANT_ID:?Set PREVIEW_TENANT_ID}
       Entra__ClientId: ${PREVIEW_CLIENT_ID:?Set PREVIEW_CLIENT_ID}
       Entra__ClientSecretFile: /run/home-energy/entra-client-secret
@@ -28,7 +28,7 @@ services:
     healthcheck:
       test:
         - CMD-SHELL
-        - 'wget -q --no-check-certificate --header "Host: $${AllowedHosts}" -O /dev/null https://127.0.0.1:8443/api/health'
+        - 'wget -q --header "Host: $${AllowedHosts}" -O /dev/null http://127.0.0.1:8080/api/health'
       interval: 10s
       timeout: 5s
       start_period: 20s
@@ -36,3 +36,8 @@ services:
 
 volumes:
   preview-data:
+
+networks:
+  caddy:
+    external: true
+    name: ${PREVIEW_PROXY_NETWORK:?Set PREVIEW_PROXY_NETWORK}

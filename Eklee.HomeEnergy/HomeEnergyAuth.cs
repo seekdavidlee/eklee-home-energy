@@ -5,7 +5,6 @@ using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
-using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 
 internal static class HomeEnergyAuth
@@ -70,7 +69,7 @@ internal static class HomeEnergyAuth
                 };
                 options.Events.OnValidatePrincipal = context =>
                 {
-                    if (!enabled || !IsDirectHttps(context.HttpContext))
+                    if (!enabled || !HomeEnergyTransport.IsHttps(context.HttpContext))
                     {
                         context.RejectPrincipal();
                     }
@@ -106,9 +105,9 @@ internal static class HomeEnergyAuth
                 options.TokenValidationParameters.RoleClaimType = "roles";
                 options.Events.OnMessageReceived = context =>
                 {
-                    if (!IsDirectHttps(context.HttpContext))
+                    if (!HomeEnergyTransport.IsHttps(context.HttpContext))
                     {
-                        context.Fail("The sign-in callback requires direct HTTPS.");
+                        context.Fail("The sign-in callback requires HTTPS.");
                     }
 
                     return Task.CompletedTask;
@@ -157,15 +156,15 @@ internal static class HomeEnergyAuth
         auth.MapGet("/session", (HttpContext context, IAntiforgery antiforgery) =>
         {
             var signedIn = context.User.Identity?.IsAuthenticated == true;
-            return TypedResults.Ok(new SessionResponse(enabled && IsDirectHttps(context), signedIn,
+            return TypedResults.Ok(new SessionResponse(enabled && HomeEnergyTransport.IsHttps(context), signedIn,
                 signedIn && context.User.IsInRole(AdminRole),
                 signedIn ? antiforgery.GetAndStoreTokens(context).RequestToken : null));
         }).WithSummary("Get the current browser session and its request token.");
 
-        auth.MapGet("/login", (HttpContext context) => enabled && IsDirectHttps(context)
+        auth.MapGet("/login", (HttpContext context) => enabled && HomeEnergyTransport.IsHttps(context)
             ? Results.Challenge(new AuthenticationProperties { RedirectUri = "/" }, [OpenIdConnectDefaults.AuthenticationScheme])
             : Results.Problem(statusCode: StatusCodes.Status403Forbidden, title: "Entra sign-in is unavailable on this connection."))
-            .WithSummary("Start Microsoft Entra sign-in over direct HTTPS.");
+            .WithSummary("Start Microsoft Entra sign-in over HTTPS.");
 
         auth.MapPost("/logout", async (HttpContext context) =>
         {
@@ -174,9 +173,6 @@ internal static class HomeEnergyAuth
         }).RequireAuthorization().AddEndpointFilter(ValidateAntiforgeryAsync)
             .WithSummary("End the local browser session.");
     }
-
-    internal static bool IsDirectHttps(HttpContext context) =>
-        context.Request.IsHttps && context.Features.Get<ITlsHandshakeFeature>() is not null;
 
     internal static async ValueTask<object?> ValidateAntiforgeryAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
     {

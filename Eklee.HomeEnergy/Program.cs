@@ -24,6 +24,7 @@ builder.Services.AddOpenApi();
 builder.Services.AddProblemDetails();
 
 var app = builder.Build();
+app.UseHomeEnergyProxy();
 await app.Services.GetRequiredService<IHomeEnergyStore>().InitializeAsync(app.Lifetime.ApplicationStopping);
 
 app.UseExceptionHandler();

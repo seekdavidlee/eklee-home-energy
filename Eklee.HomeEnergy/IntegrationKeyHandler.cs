@@ -13,7 +13,7 @@ internal sealed class IntegrationKeyHandler(
     /// <inheritdoc/>
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
     {
-        if (!HomeEnergyAuth.IsDirectHttps(Context)
+        if (!HomeEnergyTransport.IsHttps(Context)
             || !AuthenticationHeaderValue.TryParse(Request.Headers.Authorization, out var header)
             || !header.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase)
             || header.Parameter is not { Length: HomeEnergyStore.KeyLength } key

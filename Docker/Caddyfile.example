@@ -1,0 +1,3 @@
+branch-energy.example.com {
+    reverse_proxy home-energy-preview-branch:8080
+}

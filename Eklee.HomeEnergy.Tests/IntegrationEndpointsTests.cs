@@ -136,6 +136,37 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         Assert.True(paths.TryGetProperty(KeysPath, out _));
     }
 
+    /// <summary>Accepts forwarded HTTPS only from the configured socket peer.</summary>
+    [Theory]
+    [InlineData("127.0.0.1", "https", true)]
+    [InlineData("127.0.0.2", "https", false)]
+    [InlineData("127.0.0.1", "http", false)]
+    [InlineData("127.0.0.1", "https, https", false)]
+    public async Task GivenProxyConfiguration_WhenUsingHttp_OnlyTrustedHttpsEnablesAuthentication(
+        string proxyAddress, string forwardedScheme, bool secure)
+    {
+        await using var app = Start(Path.Combine(_root.FullName, "data"), proxyAddress: proxyAddress);
+        using var admin = CreateClient(app, isAdmin: true);
+        await AddCsrfTokenAsync(admin);
+        using var created = await admin.PostAsJsonAsync(KeysPath, new { name = "Proxy test" });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var key = (await ReadJsonAsync(created)).GetProperty("key").GetString()!;
+        using var upstream = CreateClient(app, https: false);
+        upstream.DefaultRequestHeaders.Add("X-Forwarded-Proto", forwardedScheme);
+        upstream.DefaultRequestHeaders.Add("X-Forwarded-Host", "ignored.example.com");
+
+        using var challenge = await upstream.GetAsync("/api/auth/login");
+        Assert.Equal(secure ? HttpStatusCode.Redirect : HttpStatusCode.Forbidden, challenge.StatusCode);
+        if (secure)
+        {
+            var callback = new UriBuilder(upstream.BaseAddress!) { Scheme = "https", Path = "/signin-oidc" };
+            Assert.Contains(Uri.EscapeDataString(callback.Uri.AbsoluteUri), challenge.Headers.Location?.Query);
+        }
+
+        Assert.Equal(secure ? HttpStatusCode.OK : HttpStatusCode.Unauthorized,
+            await SendKeyAsync(upstream, key, StatusPath));
+    }
+
     /// <summary>Reopens a restored copy rather than reusing the original data directory.</summary>
     [Fact]
     public async Task GivenAnOfflineBackup_WhenRestored_SettingsAndKeyDataSurvive()
@@ -190,9 +221,9 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         }
     }
 
-    private WebApplicationFactory<Program> Start(string storagePath, string? webRoot = null)
+    private WebApplicationFactory<Program> Start(string storagePath, string? webRoot = null, string? proxyAddress = null)
     {
-        var app = new HomeEnergyFactory(new Dictionary<string, string?>
+        var settings = new Dictionary<string, string?>
         {
             ["Storage:Directory"] = storagePath,
             ["Storage:ProtectionCertificatePath"] = Path.Combine(_root.FullName, "protection.pfx"),
@@ -200,7 +231,13 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
             ["Entra:TenantId"] = "11111111-1111-1111-1111-111111111111",
             ["Entra:ClientId"] = "22222222-2222-2222-2222-222222222222",
             ["Entra:ClientSecretFile"] = Path.Combine(_root.FullName, "entra-secret"),
-        }).WithWebHostBuilder(builder =>
+        };
+        if (proxyAddress is not null)
+        {
+            settings["ReverseProxy:TrustedAddress"] = proxyAddress;
+        }
+
+        var app = new HomeEnergyFactory(settings).WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Development");
             if (webRoot is not null)
