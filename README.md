@@ -312,7 +312,7 @@ dotnet test Eklee.HomeEnergy.Tests -c Release --no-build --filter 'FullyQualifie
    Actions needs package and contents write access for publication. Check
    package visibility before pulling from another host.
 
-### Issue-branch container previews
+### Container previews
 
 Pushes to `feature/`, `fix/`, `doc/`, and `refactor/` branches publish to
 `ghcr.io/seekdavidlee/eklee-home-energy` after CI passes. The CI run summary
@@ -328,5 +328,12 @@ want to switch branches when another preview is promoted.
 docker pull ghcr.io/seekdavidlee/eklee-home-energy:preview-branch
 ```
 
-Pull requests and pushes to `main` or `release/` branches do not publish
-previews. Stable version tags are published only by release promotion.
+Pushes to `main` publish `latest` and update `preview-dev`. Pushes to
+`release/MAJOR.MINOR.PATCH` publish `release-MAJOR.MINOR.PATCH-<12-character-hash>`.
+Only the highest versioned release branch can update `preview-release`, so
+an older release branch cannot replace the shared release preview. Both
+channels also publish a commit tag and require CI validation and a container
+smoke test. The Entra Chromium gate remains specific to issue branches.
+
+Pull requests do not publish previews. `latest` is a development tag, not a
+stable release. Stable version tags are published only by release promotion.
