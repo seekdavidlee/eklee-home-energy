@@ -7,13 +7,13 @@
 .SYNOPSIS
     Configures Home Energy Entra application registrations or the Chromium CI identity.
 .DESCRIPTION
-    Creates or reuses the runtime SPA and API registrations, or configures
+    Creates or reuses the runtime SPA and API registrations and service principals, or configures
     dedicated E2E Entra apps and the runner-e2e GitHub environment. Does not
     deploy the service.
 .PARAMETER E2eOnly
     Configures only runner-local E2E access.
 .PARAMETER ConfigureApplication
-    Creates or updates the Home Energy runtime SPA and API registrations.
+    Creates or updates the Home Energy runtime SPA and API registrations and ensures their service principals exist.
 .PARAMETER ApplicationOrigin
     HTTPS origin for the runtime SPA redirect URI, such as
     https://energy.example.com:8443/.
@@ -286,9 +286,12 @@ function Initialize-HomeEnergyApplication {
         }
     }
 
+    $null = Get-EntraPrincipal $api.appId
+    $null = Get-EntraPrincipal $spa.appId
+
     Write-Host "Home Energy API app registration: $($api.appId)"
     Write-Host "Home Energy SPA app registration: $($spa.appId)"
-    Write-Host 'Application permissions are configured; grant tenant consent if required. No client secret was created.'
+    Write-Host 'Service principals and application permissions are configured; grant tenant consent if required. No client secret was created.'
 }
 
 function Get-EntraPrincipal {
@@ -433,7 +436,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         }
         $ApplicationOrigin = ConvertTo-HomeEnergyApplicationOrigin $ApplicationOrigin
         if ($PSCmdlet.ShouldProcess("Entra tenant $TenantId",
-                "Configure Home Energy SPA and API registrations for $ApplicationOrigin")) {
+                "Configure Home Energy SPA and API registrations and service principals for $ApplicationOrigin")) {
             Initialize-HomeEnergyApplication -Tenant $TenantId -Origin $ApplicationOrigin
         }
     } else {

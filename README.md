@@ -44,13 +44,17 @@ CLI as a user with Entra application permissions, then run:
 ```
 
 The script creates or reuses the single-tenant `home-energy-app-spa` and
-`home-energy-app-api` registrations, configures the SPA redirect URI and API
-delegated scope, and adds that scope as a SPA permission. `-WhatIf` previews
-the operation. The script does not grant tenant consent, create a client
-secret, or deploy the service. Grant consent if your tenant requires it.
+`home-energy-app-api` registrations and their service principals, configures
+the SPA redirect URI and API delegated scope, and adds that scope as a SPA
+permission. If Microsoft Entra returns `AADSTS650052` for a missing service
+principal, verify the configured tenant and application IDs, then rerun setup
+in that tenant. `-WhatIf` previews the operation. The script does not grant
+tenant consent, create a client secret, or deploy the service. Grant consent
+if your tenant requires it.
 
 1. Create two single-tenant Microsoft Entra registrations, one for the SPA
-   and one for the API, using the script above or the Entra portal. On the SPA,
+   and one for the API, using the script above or the Entra portal. Ensure
+   both have service principals under Enterprise applications. On the SPA,
    use a **Single-page application** redirect URI for the public origin with a
    trailing slash. Do not create a client secret or enable implicit grants.
    On the API, set the requested access token version to `2` and expose the

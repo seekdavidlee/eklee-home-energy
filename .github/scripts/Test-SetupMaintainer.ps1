@@ -232,6 +232,23 @@ if ($MyInvocation.InvocationName -ne '.') {
                 return $application
             }
         }
+        if ($Arguments[0] -eq 'ad' -and $Arguments[1] -eq 'sp') {
+            if ($Arguments[2] -eq 'list' -and $Arguments[3] -eq '--filter' -and
+                $Arguments[4] -cmatch "^appId eq '([^']+)'$") {
+                return @($script:applicationFixture.principals | Where-Object appId -EQ $Matches[1])
+            }
+            if ($Arguments[2] -eq 'create' -and $Arguments[3] -eq '--id') {
+                $appId = $Arguments[4]
+                $application = @($script:applicationFixture.applications | Where-Object appId -EQ $appId)
+                if ($application.Count -ne 1 -or ($script:applicationFixture.principals | Where-Object appId -EQ $appId)) {
+                    throw 'Service principal creation must target one known application without a principal.'
+                }
+                $principal = @{ appId = $appId; id = [guid]::NewGuid().ToString() }
+                $script:applicationFixture.principals += $principal
+                $script:applicationFixture.writes++
+                return $principal
+            }
+        }
         throw "Unexpected mocked Entra request: $($Arguments -join ' ')"
     }
 
@@ -247,7 +264,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         $script:applicationFixture.writes++
     }
 
-    $script:applicationFixture = @{ applications = @(); writes = 0 }
+    $script:applicationFixture = @{ applications = @(); principals = @(); writes = 0 }
     Initialize-HomeEnergyApplication -Tenant $tenant -Origin 'https://energy.example.com:8443'
     $apiApplication = @($applicationFixture.applications | Where-Object displayName -EQ 'home-energy-app-api')[0]
     $spaApplication = @($applicationFixture.applications | Where-Object displayName -EQ 'home-energy-app-spa')[0]
@@ -260,6 +277,15 @@ if ($MyInvocation.InvocationName -ne '.') {
         $spaApplication.requiredResourceAccess[0].resourceAppId -ceq $apiApplication.appId -and
         $spaApplication.requiredResourceAccess[0].resourceAccess[0].id -ceq $scope.id -and
         $spaApplication.requiredResourceAccess[0].resourceAccess[0].type -ceq 'Scope') 'The SPA must use the origin redirect and request only the API delegated scope.'
+    Assert-Setup ($applicationFixture.principals.Count -eq 2 -and
+        $apiApplication.appId -in $applicationFixture.principals.appId -and
+        $spaApplication.appId -in $applicationFixture.principals.appId) 'The runtime API and SPA must both have service principals.'
+
+    $applicationFixture.principals = @($applicationFixture.principals | Where-Object appId -EQ $spaApplication.appId)
+    $applicationWrites = $applicationFixture.writes
+    Initialize-HomeEnergyApplication -Tenant $tenant -Origin 'https://energy.example.com:8443/'
+    Assert-Setup ($applicationFixture.writes -eq ($applicationWrites + 1) -and
+        $apiApplication.appId -in $applicationFixture.principals.appId) 'An existing setup must repair only the missing API principal.'
 
     $applicationWrites = $applicationFixture.writes
     Initialize-HomeEnergyApplication -Tenant $tenant -Origin 'https://energy.example.com:8443/'
