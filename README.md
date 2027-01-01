@@ -128,10 +128,11 @@ Run from the repository root with PowerShell 7.4+, Git, Bash, curl and jq:
 ```sh
 dotnet build Eklee.HomeEnergy -c Release
 dotnet test Eklee.HomeEnergy.Tests -c Release
-(cd Eklee.HomeEnergy.UI && npm ci --ignore-scripts && npm run build)
+(cd Eklee.HomeEnergy.UI && npm ci --ignore-scripts && npm run lint && npm test && npm run build)
 bash .github/scripts/check-version.sh "$(git branch --show-current)"
 pwsh -NoProfile -File .github/skills/tests/Test-CommitAndPush.ps1
 pwsh -NoProfile -File .github/skills/tests/Test-ReleaseVersion.ps1
+pwsh -NoProfile -File .github/scripts/Test-SetupMaintainer.ps1
 docker build -t home-energy:local .
 bash .github/scripts/smoke-test.sh home-energy:local
 ```
@@ -139,11 +140,56 @@ bash .github/scripts/smoke-test.sh home-energy:local
 The smoke test starts a temporary container, verifies the API and page, then
 removes the container. The .NET tests exercise cookie authorization, integration
 keys over real loopback HTTPS, and backup and restore with isolated SQLite
-storage. The tests do not require or contact an Entra tenant. To browse the
+storage. These checks do not require or contact an Entra tenant. To browse the
 image without sign-in at `http://127.0.0.1:8080`:
 
 ```sh
 docker run --rm -p 127.0.0.1:8080:8080 home-energy:local
+```
+
+### Chromium and the Entra test identity
+
+CI runs .NET, UI, and automation/container checks in separate jobs. Before an
+issue-branch preview can publish, Chromium also exercises the signed-in UI
+against a local HTTPS test host with disposable SQLite storage. Like Home
+Maintenance, the CI job uses GitHub OIDC to obtain a live Entra workload
+token. Only the test host uses that identity to set up a browser session.
+This test does not automate Microsoft's interactive sign-in, and the
+published app does not accept the workload token for administrator access.
+
+Before the first preview push, use [Setup-Maintainer.ps1](./Deployment/Setup-Maintainer.ps1)
+with PowerShell 7.4+. Sign in to Azure CLI as a user who can create Entra
+apps and grant application permissions in the test tenant, and sign in to
+GitHub CLI with repository administration access.
+
+```powershell
+.\Deployment\Setup-Maintainer.ps1 -E2eOnly -TenantId $tenantId -WhatIf
+.\Deployment\Setup-Maintainer.ps1 -E2eOnly -TenantId $tenantId
+```
+
+Set `$tenantId` to your test tenant's GUID. Use `-GitHubRepository owner/name`
+if setting up a different Home Energy repository. The script creates or
+reuses a dedicated single-tenant workload and test API, grants the workload
+the `HomeEnergy.Ci` application role, and sets up GitHub OIDC federation.
+It restricts `runner-e2e` to `feature/*`, `fix/*`, `doc/*`, and `refactor/*`
+and sets the `E2E_TENANT_ID`, `E2E_CLIENT_ID`, `E2E_PRINCIPAL_OBJECT_ID`, and
+`E2E_API_CLIENT_ID` environment variables. It does not deploy the app or
+grant access to Azure resources or production APIs.
+
+Restrict branch writes to trusted contributors and require environment
+approval for unreviewed changes. Setup preserves existing protection rules
+and stops rather than replacing conflicting policies, registrations, or
+variables. The preview job fails if the identity is missing or unauthorized.
+
+To run the same browser scenario locally without Entra, build the UI as
+above, then run these commands from the repository root in PowerShell:
+
+```powershell
+dotnet build Eklee.HomeEnergy.Tests -c Release
+pwsh -NoProfile -File Eklee.HomeEnergy.Tests/bin/Release/net10.0/playwright.ps1 install chromium
+$env:HOME_ENERGY_E2E = 'local'
+$env:E2E_WEB_ROOT = (Resolve-Path Eklee.HomeEnergy.UI/dist).Path
+dotnet test Eklee.HomeEnergy.Tests -c Release --no-build --filter 'FullyQualifiedName~GivenAdminSession_WhenKeyIsCreatedInChromium'
 ```
 
 ## Branches and releases
@@ -167,3 +213,22 @@ docker run --rm -p 127.0.0.1:8080:8080 home-energy:local
    Release includes a deployment manifest with the immutable image digest.
    Actions needs package and contents write access for publication. Check
    package visibility before pulling from another host.
+
+### Issue-branch container previews
+
+Pushes to `feature/`, `fix/`, `doc/`, and `refactor/` branches publish to
+`ghcr.io/seekdavidlee/eklee-home-energy` after CI passes. The CI run summary
+lists `branch-<normalized-branch>-<12-character-hash>` for the branch preview
+and `sha-<full-commit-sha>` for selecting a specific commit.
+
+After publishing, CI points the shared `preview-branch` tag at the tested
+image digest without rebuilding. The tag moves to whichever issue branch
+most recently completed promotion. Use the branch or commit tag if you don't
+want to switch branches when another preview is promoted.
+
+```sh
+docker pull ghcr.io/seekdavidlee/eklee-home-energy:preview-branch
+```
+
+Pull requests and pushes to `main` or `release/` branches do not publish
+previews. Stable version tags are published only by release promotion.

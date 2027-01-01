@@ -23,7 +23,7 @@ using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Xunit;
 
 /// <summary>Exercises the real endpoint, transport, authorization, and persistence configuration.</summary>
-public sealed class IntegrationEndpointsTests : IDisposable
+public sealed partial class IntegrationEndpointsTests : IDisposable
 {
     private const string KeysPath = "/api/admin/integration-keys";
     private const string SettingsPath = "/api/admin/settings";
@@ -190,7 +190,7 @@ public sealed class IntegrationEndpointsTests : IDisposable
         }
     }
 
-    private WebApplicationFactory<Program> Start(string storagePath)
+    private WebApplicationFactory<Program> Start(string storagePath, string? webRoot = null)
     {
         var app = new HomeEnergyFactory(new Dictionary<string, string?>
         {
@@ -203,6 +203,10 @@ public sealed class IntegrationEndpointsTests : IDisposable
         }).WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Development");
+            if (webRoot is not null)
+            {
+                builder.UseWebRoot(webRoot);
+            }
             builder.ConfigureServices(services =>
                 services.Configure<OpenIdConnectOptions>(OpenIdConnectDefaults.AuthenticationScheme, options =>
                     options.Configuration = new OpenIdConnectConfiguration
@@ -234,19 +238,24 @@ public sealed class IntegrationEndpointsTests : IDisposable
         if (isAdmin is not null)
         {
             // Model a completed OIDC sign-in without contacting a tenant or bypassing the real cookie handler.
-            var options = app.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>().Get("Cookies");
-            var identity = new ClaimsIdentity([new Claim("sub", Guid.NewGuid().ToString("D"))], "Cookies", "name", "roles");
-            if (isAdmin.Value)
-            {
-                identity.AddClaim(new Claim("roles", "HomeEnergy.Admin"));
-            }
-
-            var properties = new AuthenticationProperties { ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(10) };
-            client.DefaultRequestHeaders.Add("Cookie",
-                $"{options.Cookie.Name}={options.TicketDataFormat.Protect(new AuthenticationTicket(new ClaimsPrincipal(identity), properties, "Cookies"))}");
+            var (name, value) = CreateSessionCookie(app, Guid.NewGuid(), isAdmin.Value);
+            client.DefaultRequestHeaders.Add("Cookie", $"{name}={value}");
         }
 
         return client;
+    }
+
+    private static (string Name, string Value) CreateSessionCookie(WebApplicationFactory<Program> app, Guid subject, bool isAdmin)
+    {
+        var options = app.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>().Get("Cookies");
+        var identity = new ClaimsIdentity([new Claim("sub", subject.ToString("D"))], "Cookies", "name", "roles");
+        if (isAdmin)
+        {
+            identity.AddClaim(new Claim("roles", "HomeEnergy.Admin"));
+        }
+
+        var properties = new AuthenticationProperties { ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(10) };
+        return (options.Cookie.Name!, options.TicketDataFormat.Protect(new AuthenticationTicket(new ClaimsPrincipal(identity), properties, "Cookies")));
     }
 
     private static async Task AddCsrfTokenAsync(HttpClient client)
