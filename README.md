@@ -35,14 +35,28 @@ serves both the compiled UI and the API from the same origin.
 For an Ubuntu branch preview with Docker-based Caddy and automatic image refresh,
 use the [Docker Compose setup](./Docker/README.md).
 
+To create or update the runtime SPA and API app registrations, sign in to Azure
+CLI as a user with Entra application permissions, then run:
+
+```powershell
+.\Deployment\Setup-Maintainer.ps1 -ConfigureApplication -TenantId $tenantId -ApplicationOrigin 'https://energy.example.com:8443/' -WhatIf
+.\Deployment\Setup-Maintainer.ps1 -ConfigureApplication -TenantId $tenantId -ApplicationOrigin 'https://energy.example.com:8443/'
+```
+
+The script creates or reuses the single-tenant `home-energy-app-spa` and
+`home-energy-app-api` registrations, configures the SPA redirect URI and API
+delegated scope, and adds that scope as a SPA permission. `-WhatIf` previews
+the operation. The script does not grant tenant consent, create a client
+secret, or deploy the service. Grant consent if your tenant requires it.
+
 1. Create two single-tenant Microsoft Entra registrations, one for the SPA
-   and one for the API. On the SPA, add a **Single-page application** redirect
-   URI for the public origin with a trailing slash, for example
-   `https://energy.example.com:8443/`. Do not create a client secret or enable
-   implicit grants. On the API, set the requested access token version to `2`
-   and expose the delegated scope `api://<API application ID>/access_as_user`.
-   Add that delegated permission to the SPA and grant consent as required by
-   the tenant. Find the administrator's user **Object ID** in that tenant
+   and one for the API, using the script above or the Entra portal. On the SPA,
+   use a **Single-page application** redirect URI for the public origin with a
+   trailing slash. Do not create a client secret or enable implicit grants.
+   On the API, set the requested access token version to `2` and expose the
+   delegated scope `api://<API application ID>/access_as_user`. Add that
+   delegated permission to the SPA and grant consent as required by the tenant.
+   Find the administrator's user **Object ID** in that tenant
    and set `Entra__AllowedUserObjectId`. Only that user can administer Home
    Energy. The API requires both the delegated scope and a matching user
    object ID. No Entra app role is required for administration.
@@ -191,8 +205,9 @@ It restricts `runner-e2e` to `feature/*`, `fix/*`, `doc/*`, and `refactor/*`
 and sets the `E2E_TENANT_ID`, `E2E_CLIENT_ID`, `E2E_PRINCIPAL_OBJECT_ID`, and
 `E2E_API_CLIENT_ID` environment variables. It does not deploy the app or
 grant access to Azure resources or production APIs.
-The dedicated E2E registrations are named `home-energy-api` and
-`home-energy-workload`.
+The dedicated E2E registrations are named `home-energy-ci-api` and
+`home-energy-ci-workload`. Setup renames the previous CI registrations in
+place, preserving their client IDs.
 
 Restrict branch writes to trusted contributors and require environment
 approval for unreviewed changes. Setup preserves existing protection rules

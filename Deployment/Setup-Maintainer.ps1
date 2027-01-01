@@ -5,25 +5,35 @@
 
 <#
 .SYNOPSIS
-    Configures the Home Energy Chromium CI identity.
+    Configures Home Energy Entra application registrations or the Chromium CI identity.
 .DESCRIPTION
-    Creates or reuses dedicated Entra apps and configures the runner-e2e GitHub
-    environment, branch policies, and variables. Does not deploy the service.
+    Creates or reuses the runtime SPA and API registrations, or configures
+    dedicated E2E Entra apps and the runner-e2e GitHub environment. Does not
+    deploy the service.
 .PARAMETER E2eOnly
-    Confirms that only runner-local E2E access should be configured.
+    Configures only runner-local E2E access.
+.PARAMETER ConfigureApplication
+    Creates or updates the Home Energy runtime SPA and API registrations.
+.PARAMETER ApplicationOrigin
+    HTTPS origin for the runtime SPA redirect URI, such as
+    https://energy.example.com:8443/.
 .PARAMETER TenantId
-    The test tenant. Sign in to Azure CLI as a user in this tenant first.
+    The Entra tenant. Sign in to Azure CLI as a user in this tenant first.
 .PARAMETER GitHubRepository
     GitHub.com repository in owner/name format.
 .EXAMPLE
     ./Deployment/Setup-Maintainer.ps1 -E2eOnly -TenantId $tenantId -WhatIf
+.EXAMPLE
+    ./Deployment/Setup-Maintainer.ps1 -ConfigureApplication -TenantId $tenantId -ApplicationOrigin https://energy.example.com:8443/ -WhatIf
 .NOTES
-    Requires Entra application and app-role assignment permissions and GitHub
-    repository administration access.
+    Application setup requires Entra application permissions. E2E setup also
+    requires app-role assignment permissions and GitHub repository administration access.
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [switch]$E2eOnly,
+    [switch]$ConfigureApplication,
+    [string]$ApplicationOrigin,
     [Parameter(Mandatory)]
     [guid]$TenantId,
     [ValidatePattern('^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$')]
@@ -120,16 +130,18 @@ function Set-RunnerEnvironment {
 }
 
 function Get-EntraApp {
-    param([string]$Name, [string]$LegacyName)
+    param([string]$Name, [string[]]$LegacyNames)
     $apps = @(Invoke-EntraJson @('ad', 'app', 'list', '--all', '--display-name', $Name) |
         Where-Object displayName -EQ $Name)
     if ($apps.Count -gt 1) { throw "Multiple Entra app registrations are named '$Name'." }
 
-    $legacyApps = if ($LegacyName) {
-        @(Invoke-EntraJson @('ad', 'app', 'list', '--all', '--display-name', $LegacyName) |
-            Where-Object displayName -EQ $LegacyName)
-    } else { @() }
-    if ($legacyApps.Count -gt 1) { throw "Multiple Entra app registrations are named '$LegacyName'." }
+    $legacyApps = @(foreach ($legacyName in $LegacyNames) {
+        Invoke-EntraJson @('ad', 'app', 'list', '--all', '--display-name', $legacyName) |
+            Where-Object displayName -EQ $legacyName
+    })
+    if ($legacyApps.Count -gt 1 -or ($apps.Count -and $legacyApps.Count)) {
+        throw "Conflicting current or legacy Entra registrations for '$Name'."
+    }
     if ($apps.Count -eq 0 -and $legacyApps.Count -eq 1) {
         $legacy = $legacyApps[0]
         Invoke-EntraWrite PATCH "https://graph.microsoft.com/v1.0/applications/$($legacy.id)" @{
@@ -147,6 +159,136 @@ function Get-EntraApp {
         throw "The app '$Name' is not a dedicated, credential-free, single-tenant E2E registration."
     }
     return $app
+}
+
+function ConvertTo-HomeEnergyApplicationOrigin {
+    param([string]$Origin)
+    $uri = $null
+    if (-not [uri]::TryCreate($Origin, [UriKind]::Absolute, [ref]$uri) -or
+        $uri.Scheme -cne 'https' -or $uri.UserInfo -or $uri.AbsolutePath -cne '/' -or $uri.Query -or $uri.Fragment) {
+        throw 'ApplicationOrigin must be an HTTPS origin without a path, query, or fragment.'
+    }
+    return "$($uri.GetLeftPart([UriPartial]::Authority))/"
+}
+
+function Get-HomeEnergyApplication {
+    param([string]$Name)
+    $applications = @(Invoke-EntraJson @('ad', 'app', 'list', '--all', '--display-name', $Name) |
+        Where-Object displayName -EQ $Name)
+    if ($applications.Count -gt 1) { throw "Multiple Entra app registrations are named '$Name'." }
+    if ($applications.Count) { return $applications[0] }
+    return $null
+}
+
+function New-HomeEnergyApplication {
+    param([string]$Name)
+    return Invoke-EntraJson @('ad', 'app', 'create', '--display-name', $Name, '--sign-in-audience', 'AzureADMyOrg')
+}
+
+function Assert-HomeEnergyApplication {
+    param([System.Collections.IDictionary]$Application, [ValidateSet('Api', 'Spa')][string]$Kind)
+    if ($Application.signInAudience -cne 'AzureADMyOrg' -or
+        $Application.passwordCredentials -or $Application.keyCredentials) {
+        throw "The Home Energy $Kind registration must be single-tenant and have no client credentials."
+    }
+    if ($Kind -eq 'Api' -and (
+        $Application.appRoles -or $Application.web.redirectUris -or $Application.spa.redirectUris -or
+        $Application.publicClient.redirectUris -or $Application.requiredResourceAccess
+    )) {
+        throw 'The Home Energy API registration contains unexpected roles, redirect URIs, or API permissions.'
+    }
+    if ($Kind -eq 'Spa' -and (
+        $Application.appRoles -or $Application.identifierUris -or $Application.api.oauth2PermissionScopes -or
+        $Application.web.redirectUris -or $Application.publicClient.redirectUris
+    )) {
+        throw 'The Home Energy SPA registration contains unexpected API roles, scopes, identifiers, or redirect URIs.'
+    }
+}
+
+function Initialize-HomeEnergyApplication {
+    param([guid]$Tenant, [string]$Origin)
+    $origin = ConvertTo-HomeEnergyApplicationOrigin $Origin
+    $account = Invoke-EntraJson @('account', 'show')
+    if ($account.user.type -ne 'user' -or $account.tenantId -ne "$Tenant") {
+        throw "Sign in with az login as a user in the selected tenant ($Tenant)."
+    }
+
+    $apiName = 'home-energy-app-api'
+    $spaName = 'home-energy-app-spa'
+    $api = Get-HomeEnergyApplication $apiName
+    $spa = Get-HomeEnergyApplication $spaName
+    if ($api) { Assert-HomeEnergyApplication $api Api }
+    if ($spa) { Assert-HomeEnergyApplication $spa Spa }
+    if (-not $api) { $api = New-HomeEnergyApplication $apiName }
+    if (-not $spa) { $spa = New-HomeEnergyApplication $spaName }
+    Assert-HomeEnergyApplication $api Api
+    Assert-HomeEnergyApplication $spa Spa
+
+    $graph = 'https://graph.microsoft.com/v1.0'
+    $identifier = "api://$($api.appId)"
+    $identifiers = @($api.identifierUris | Where-Object { $_ })
+    if ($identifiers | Where-Object { $_ -cne $identifier }) {
+        throw 'The Home Energy API registration has an unexpected identifier URI.'
+    }
+
+    $scopes = @($api.api.oauth2PermissionScopes | Where-Object { $_ })
+    if ($scopes.Count -gt 1 -or ($scopes.Count -eq 1 -and
+        ($scopes[0].value -cne 'access_as_user' -or $scopes[0].type -cne 'User' -or -not $scopes[0].isEnabled))) {
+        throw 'The Home Energy API must expose only the enabled access_as_user delegated scope.'
+    }
+    $scope = if ($scopes.Count) { $scopes[0] } else {
+        @{
+            id = [guid]::NewGuid().ToString()
+            value = 'access_as_user'
+            type = 'User'
+            isEnabled = $true
+            adminConsentDisplayName = 'Access Home Energy'
+            adminConsentDescription = 'Access Home Energy on behalf of the signed-in user.'
+            userConsentDisplayName = 'Access Home Energy'
+            userConsentDescription = 'Access your Home Energy account.'
+        }
+    }
+
+    $apiUpdate = @{}
+    if (-not $identifiers.Count) { $apiUpdate.identifierUris = @($identifier) }
+    $apiSettings = if ($api.api -is [System.Collections.IDictionary]) { $api.api } else { @{} }
+    if (-not $scopes.Count) { $apiSettings.oauth2PermissionScopes = @($scope) }
+    if ($apiSettings.requestedAccessTokenVersion -ne 2) { $apiSettings.requestedAccessTokenVersion = 2 }
+    if (-not $scopes.Count -or $api.api.requestedAccessTokenVersion -ne 2) { $apiUpdate.api = $apiSettings }
+
+    $redirectUris = @($spa.spa.redirectUris | Where-Object { $_ })
+    $addRedirectUri = $origin -cnotin $redirectUris
+    if ($addRedirectUri) { $redirectUris += $origin }
+    $requiredAccess = @($spa.requiredResourceAccess | Where-Object { $_ })
+    $apiPermissions = @($requiredAccess | Where-Object { $_.resourceAppId -eq $api.appId })
+    if ($apiPermissions.Count -gt 1) {
+        throw 'The Home Energy SPA has duplicate permission entries for its API.'
+    }
+    $addApiPermission = $apiPermissions.Count -eq 0
+    if ($apiPermissions.Count) {
+        $access = @($apiPermissions[0].resourceAccess | Where-Object { $_ })
+        if ($access | Where-Object { $_.id -ne $scope.id -or $_.type -cne 'Scope' }) {
+            throw 'The Home Energy SPA has unexpected permissions for its API.'
+        }
+        if (-not $access.Count) {
+            $apiPermissions[0].resourceAccess = @(@{ id = $scope.id; type = 'Scope' })
+            $addApiPermission = $true
+        }
+    } else {
+        $requiredAccess += @{ resourceAppId = $api.appId; resourceAccess = @(@{ id = $scope.id; type = 'Scope' }) }
+    }
+
+    if ($apiUpdate.Count) { Invoke-EntraWrite PATCH "$graph/applications/$($api.id)" $apiUpdate }
+    if ($addRedirectUri -or $addApiPermission) {
+        Invoke-EntraWrite PATCH "$graph/applications/$($spa.id)" @{
+            spa = @{ redirectUris = $redirectUris }
+            requiredResourceAccess = $requiredAccess
+        }
+    }
+
+    Write-Host "Home Energy API app registration: $($api.appId)"
+    Write-Host "Home Energy SPA app registration: $($spa.appId)"
+    Write-Host 'Application permissions are configured; grant tenant consent if required. No client secret was created.'
 }
 
 function Get-EntraPrincipal {
@@ -173,8 +315,8 @@ function Initialize-RunnerIdentity {
     Set-RunnerEnvironment $Repository
 
     $graph = 'https://graph.microsoft.com/v1.0'
-    $api = Get-EntraApp 'home-energy-api' "$Repository runner-e2e API"
-    $client = Get-EntraApp 'home-energy-workload' "$Repository runner-e2e workload"
+    $api = Get-EntraApp 'home-energy-ci-api' @('home-energy-api', "$Repository runner-e2e API")
+    $client = Get-EntraApp 'home-energy-ci-workload' @('home-energy-workload', "$Repository runner-e2e workload")
     $identifier = "api://$($api.appId)"
     if ($client.appRoles -or $client.identifierUris -or $client.api.oauth2PermissionScopes -or
         $api.api.oauth2PermissionScopes -or ($api.identifierUris | Where-Object { $_ -cne $identifier })) {
@@ -281,11 +423,25 @@ function Initialize-RunnerIdentity {
 
 #region Main Execution
 if ($MyInvocation.InvocationName -ne '.') {
-    if (-not $E2eOnly) { throw 'Specify -E2eOnly. This script does not deploy Home Energy.' }
+    if ($E2eOnly -eq $ConfigureApplication) {
+        throw 'Specify exactly one of -E2eOnly or -ConfigureApplication. This script does not deploy Home Energy.'
+    }
     if ($TenantId -eq [guid]::Empty) { throw 'Specify a non-empty Entra tenant ID.' }
-    if ($PSCmdlet.ShouldProcess("$GitHubRepository and Entra tenant $TenantId",
-            'Configure runner-e2e branch policies, dedicated app registrations, GitHub federation, the HomeEnergy.Ci role, and four environment variables')) {
-        Initialize-RunnerIdentity -Tenant $TenantId -Repository $GitHubRepository
+    if ($ConfigureApplication) {
+        if ([string]::IsNullOrWhiteSpace($ApplicationOrigin)) {
+            throw 'Specify -ApplicationOrigin when using -ConfigureApplication.'
+        }
+        $ApplicationOrigin = ConvertTo-HomeEnergyApplicationOrigin $ApplicationOrigin
+        if ($PSCmdlet.ShouldProcess("Entra tenant $TenantId",
+                "Configure Home Energy SPA and API registrations for $ApplicationOrigin")) {
+            Initialize-HomeEnergyApplication -Tenant $TenantId -Origin $ApplicationOrigin
+        }
+    } else {
+        if ($ApplicationOrigin) { throw 'Use -ApplicationOrigin only with -ConfigureApplication.' }
+        if ($PSCmdlet.ShouldProcess("$GitHubRepository and Entra tenant $TenantId",
+                'Configure runner-e2e branch policies, dedicated app registrations, GitHub federation, the HomeEnergy.Ci role, and four environment variables')) {
+            Initialize-RunnerIdentity -Tenant $TenantId -Repository $GitHubRepository
+        }
     }
 }
 #endregion Main Execution
