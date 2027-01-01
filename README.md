@@ -32,6 +32,9 @@ serves both the compiled UI and the API from the same origin.
 
 ## Deployment and sign-in
 
+For an Ubuntu branch preview with direct HTTPS and automatic image refresh,
+use the [Docker Compose setup](./Docker/README.md).
+
 1. Register a single-tenant Microsoft Entra ID application. Add a **Web**
    redirect URI matching the public origin exactly, for example
    `https://energy.example.com:8443/signin-oidc`. Create an app role for users
