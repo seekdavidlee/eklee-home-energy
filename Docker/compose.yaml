@@ -1,0 +1,28 @@
+name: home-energy-preview
+
+services:
+  branch:
+    image: ${PREVIEW_BRANCH_IMAGE:-ghcr.io/seekdavidlee/eklee-home-energy:preview-branch}
+    restart: unless-stopped
+    ports: ['127.0.0.1:18084:8080']
+    environment:
+      ASPNETCORE_HTTP_PORTS: "8080"
+      AllowedHosts: ${PREVIEW_BRANCH_DOMAIN:?Set PREVIEW_BRANCH_DOMAIN in domains.env}
+      ReverseProxy__PrivateHttpUpstream: "true"
+      Entra__TenantId: ${PREVIEW_BRANCH_TENANT_ID:?Set PREVIEW_BRANCH_TENANT_ID in entra.env}
+      Entra__ClientId: ${PREVIEW_BRANCH_SPA_CLIENT_ID:?Set PREVIEW_BRANCH_SPA_CLIENT_ID in entra.env}
+      Entra__ApiClientId: ${PREVIEW_BRANCH_API_CLIENT_ID:?Set PREVIEW_BRANCH_API_CLIENT_ID in entra.env}
+      Entra__AllowedUserObjectId: ${PREVIEW_BRANCH_ADMIN_OBJECT_ID:?Set PREVIEW_BRANCH_ADMIN_OBJECT_ID in entra.env}
+    volumes:
+      - ${PREVIEW_BRANCH_DATA_DIR:-preview-data}:/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - 'wget -q --header "Host: $${AllowedHosts}" -O /dev/null http://127.0.0.1:8080/api/health'
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+
+volumes:
+  preview-data:

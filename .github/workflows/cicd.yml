@@ -5,37 +5,156 @@ on:
     branches: ['**']
   pull_request:
     branches: [main, 'release/*']
-  workflow_call:
-    inputs:
-      ref:
-        required: true
-        type: string
+
+concurrency:
+  group: ci-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   validate:
+    uses: ./.github/workflows/ci-validation.yml
+
+  test-runner-e2e:
+    name: Test Home Energy in Chromium
+    if: >-
+      github.event_name == 'push' && github.ref_type == 'branch' && !github.event.deleted &&
+      (startsWith(github.ref, 'refs/heads/feature/') ||
+       startsWith(github.ref, 'refs/heads/fix/') ||
+       startsWith(github.ref, 'refs/heads/doc/') ||
+       startsWith(github.ref, 'refs/heads/refactor/'))
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    environment: runner-e2e
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      E2E_TENANT_ID: ${{ vars.E2E_TENANT_ID }}
+      E2E_CLIENT_ID: ${{ vars.E2E_CLIENT_ID }}
+      E2E_PRINCIPAL_OBJECT_ID: ${{ vars.E2E_PRINCIPAL_OBJECT_ID }}
+      E2E_API_CLIENT_ID: ${{ vars.E2E_API_CLIENT_ID }}
+      AZURE_CORE_OUTPUT: none
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-      - name: Check release metadata
+          cache: npm
+          cache-dependency-path: Eklee.HomeEnergy.UI/package-lock.json
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build frontend assets
+        working-directory: Eklee.HomeEnergy.UI
+        run: |
+          npm ci --include=dev --ignore-scripts --engine-strict --no-audit --no-fund
+          npm run build
+      - name: Build test host and install Chromium
+        run: |
+          dotnet build Eklee.HomeEnergy.Tests -c Release
+          pwsh -NoProfile -File Eklee.HomeEnergy.Tests/bin/Release/net10.0/playwright.ps1 install --with-deps chromium
+      - name: Verify Entra configuration
+        shell: bash
+        run: |
+          for name in E2E_TENANT_ID E2E_CLIENT_ID E2E_PRINCIPAL_OBJECT_ID E2E_API_CLIENT_ID; do
+            if [[ ! "${!name}" =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]]; then
+              echo "::error::$name must be configured as a GUID in the runner-e2e environment."
+              exit 1
+            fi
+          done
+      - name: Sign in to Entra with OIDC
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.E2E_CLIENT_ID }}
+          tenant-id: ${{ vars.E2E_TENANT_ID }}
+          allow-no-subscriptions: true
+      - name: Run authenticated Chromium test
+        shell: bash
+        run: |
+          set -euo pipefail
+          token=$(az account get-access-token --scope "api://$E2E_API_CLIENT_ID/.default" --query accessToken --output tsv)
+          : "${token:?Entra did not return a workload access token.}"
+          echo "::add-mask::$token"
+          HOME_ENERGY_E2E=entra E2E_WEB_ROOT="$GITHUB_WORKSPACE/Eklee.HomeEnergy.UI/dist" E2E_ACCESS_TOKEN="$token" \
+            dotnet test Eklee.HomeEnergy.Tests -c Release --no-build --filter 'FullyQualifiedName~GivenAdminSession_WhenKeyIsCreatedInChromium'
+
+  publish-preview:
+    needs: [validate, test-runner-e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
+    steps:
+      - name: Check out the validated commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build and smoke-test the preview
+        id: image
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          slug=$(printf '%s' "$GITHUB_REF_NAME" | tr '[:upper:]' '[:lower:]' |
+            sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')
+          hash=$(printf '%s' "$GITHUB_REF_NAME" | sha256sum | cut -c1-12)
+          branch_image="$image:branch-${slug:0:108}-$hash"
+          commit_image="$image:sha-$GITHUB_SHA"
+
+          docker build --tag "$branch_image" --tag "$commit_image" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+          bash .github/scripts/smoke-test.sh "$commit_image"
+          printf 'branch=%s\ncommit=%s\n' "$branch_image" "$commit_image" >> "$GITHUB_OUTPUT"
+      - name: Publish preview to GHCR
+        id: publish
         env:
-          BRANCH: ${{ github.head_ref || github.ref_name }}
-        run: bash .github/scripts/check-version.sh "$BRANCH"
-      - name: Test repository automation
-        shell: pwsh
+          GH_TOKEN: ${{ github.token }}
+          BRANCH_IMAGE: ${{ steps.image.outputs.branch }}
+          COMMIT_IMAGE: ${{ steps.image.outputs.commit }}
         run: |
-          & ./.github/skills/tests/Test-CommitAndPush.ps1
-          & ./.github/skills/tests/Test-ReleaseVersion.ps1
-      - name: Build and smoke-test the service
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          push_output=$(docker push "$COMMIT_IMAGE")
+          printf '%s\n' "$push_output"
+          digest=$(awk -v tag="${COMMIT_IMAGE##*:}:" '$1 == tag && $2 == "digest:" {print $3}' <<< "$push_output")
+          if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo '::error::The published preview image digest is unavailable.'
+            exit 1
+          fi
+          docker push "$BRANCH_IMAGE"
+          printf 'image=%s@%s\n' "${COMMIT_IMAGE%:*}" "$digest" >> "$GITHUB_OUTPUT"
+          printf '### Preview image\n\n- Branch: `%s`\n- Commit: `%s`\n' \
+            "$BRANCH_IMAGE" "$COMMIT_IMAGE" >> "$GITHUB_STEP_SUMMARY"
+
+  promote-docker-preview:
+    name: Promote tested Docker preview
+    needs: publish-preview
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      packages: write
+    concurrency:
+      group: home-energy-preview-branch
+      queue: max
+    steps:
+      - name: Point the shared alias at the tested digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ needs.publish-preview.outputs.image }}
         run: |
-          docker build -t home-energy:ci .
-          bash .github/scripts/smoke-test.sh home-energy:ci
+          set -euo pipefail
+          alias_image="ghcr.io/${GITHUB_REPOSITORY,,}:preview-branch"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create --prefer-index=false --tag "$alias_image" "$IMAGE"
+          printf '### Shared preview alias\n\n- Alias: `%s`\n- Image: `%s`\n' \
+            "$alias_image" "$IMAGE" >> "$GITHUB_STEP_SUMMARY"

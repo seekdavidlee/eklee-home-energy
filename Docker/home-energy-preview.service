@@ -1,0 +1,6 @@
+[Unit]
+Description=Pull and reconcile the Home Energy Docker branch preview
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash "%h/.config/home-energy/docker-preview/reconcile.sh"

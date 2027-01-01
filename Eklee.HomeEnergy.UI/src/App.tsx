@@ -1,0 +1,191 @@
+import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
+import { Alert, AppBar, Box, Button, CircularProgress, Container, IconButton, List, ListItemButton, ListItemIcon, ListItemText, Paper, Stack, Toolbar, Tooltip, Typography } from '@mui/material';
+import HomeOutlined from '@mui/icons-material/HomeOutlined';
+import Login from '@mui/icons-material/Login';
+import Logout from '@mui/icons-material/Logout';
+import SettingsOutlined from '@mui/icons-material/SettingsOutlined';
+import VpnKeyOutlined from '@mui/icons-material/VpnKeyOutlined';
+import { Navigate, NavLink, Outlet, Route, Routes, useLocation, useMatch } from 'react-router-dom';
+import { version } from '../package.json';
+import { loadBrowserAuth } from './auth';
+
+const Integrations = lazy(async () => ({ default: (await import('./Integrations')).Integrations }));
+const integrationsPath = '/settings/integrations';
+const adminRequired = 'Administrator sign-in is required to view integrations.';
+const selected = { '&.active': { bgcolor: 'action.selected' } };
+
+class IntegrationsBoundary extends Component<{ children: ReactNode }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    return this.state.failed
+      ? <Alert severity="error">Integrations could not be displayed. Reload to try again.</Alert>
+      : this.props.children;
+  }
+}
+
+function AppLayout({ showSettings, signingOut, signOut, sessionError }: {
+  showSettings: boolean;
+  signingOut: boolean;
+  signOut: () => void;
+  sessionError: string;
+}) {
+  return <>
+    <AppBar position="static" color="inherit" elevation={1} sx={{ borderBottom: 1, borderColor: 'divider' }}>
+      <Toolbar sx={{ gap: 1.5, flexWrap: 'wrap', py: 1 }}>
+        <HomeOutlined color="primary" />
+        <Typography variant="h3" component="span" sx={{ flex: 1, minWidth: 0 }}>Home Energy</Typography>
+        <Tooltip title="Sign out"><span>
+          <IconButton aria-label="Sign out" disabled={signingOut} onClick={signOut}><Logout /></IconButton>
+        </span></Tooltip>
+      </Toolbar>
+    </AppBar>
+    <Stack component="nav" aria-label="Main navigation" direction="row"
+      sx={{ px: { xs: 2, sm: 3 }, py: 1, borderBottom: 1, borderColor: 'divider', flexWrap: 'wrap', gap: 1 }}>
+      <Button component={NavLink} to="/" end startIcon={<HomeOutlined />} sx={selected}>Dashboard</Button>
+      {showSettings && <Button component={NavLink} to="/settings" startIcon={<SettingsOutlined />} sx={selected}>Settings</Button>}
+    </Stack>
+    <Container component="main" maxWidth="lg" sx={{ p: { xs: 2, sm: 3 }, flex: 1, minWidth: 0 }}>
+      {sessionError && <Alert severity="error" sx={{ mb: 2 }}>{sessionError}</Alert>}
+      <Outlet />
+    </Container>
+  </>;
+}
+
+function SettingsLayout() {
+  return <Stack spacing={2}>
+    <Typography variant="h1">Settings</Typography>
+    <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: '180px minmax(0, 1fr)' }, gap: { xs: 2, sm: 3 } }}>
+      <List component="nav" aria-label="Settings sections" disablePadding sx={{
+        borderRight: { sm: 1 }, borderBottom: { xs: 1, sm: 0 }, borderColor: 'divider',
+        pr: { sm: 2 }, pb: { xs: 1, sm: 0 },
+      }}>
+        <ListItemButton component={NavLink} to={integrationsPath} end sx={{ borderRadius: 1, ...selected }}>
+          <ListItemIcon sx={{ minWidth: 36, color: 'inherit' }}><VpnKeyOutlined fontSize="small" /></ListItemIcon>
+          <ListItemText primary="Integrations" />
+        </ListItemButton>
+      </List>
+      <Outlet />
+    </Box>
+  </Stack>;
+}
+
+export function App() {
+  const [status, setStatus] = useState<'checking' | 'connected' | 'unavailable'>('checking');
+  const [session, setSession] = useState<Awaited<ReturnType<typeof loadBrowserAuth>>>();
+  const [isAdmin, setIsAdmin] = useState<boolean>();
+  const [sessionError, setSessionError] = useState('');
+  const [interaction, setInteraction] = useState<'signIn' | 'signOut'>();
+  const { pathname, search } = useLocation();
+  const settingsIndex = useMatch('/settings');
+  const integrations = useMatch(integrationsPath);
+  const viewingSettings = settingsIndex || integrations;
+
+  useEffect(() => {
+    async function checkHealth() {
+      try {
+        const response = await fetch('/api/health', { signal: AbortSignal.timeout(5000) });
+        if (!response.ok || (await response.json())?.status !== 'ok') {
+          throw new Error(`Unexpected health response (HTTP ${response.status})`);
+        }
+        setStatus('connected');
+      } catch (error) {
+        console.error('Health check failed', error);
+        setStatus('unavailable');
+      }
+    }
+    void checkHealth();
+
+    async function checkSession() {
+      try {
+        const current = await loadBrowserAuth();
+        setSession(current);
+        if (current?.signedIn) {
+          const response = await current.adminFetch('/api/auth/session', { signal: AbortSignal.timeout(5000) });
+          if (response.status !== 204 && response.status !== 403) {
+            throw new Error(`Session request returned HTTP ${response.status}.`);
+          }
+          setIsAdmin(response.status === 204);
+        }
+      } catch {
+        setIsAdmin(false);
+        setSessionError('Sign-in status is unavailable. Sign out and sign in again, or reload to retry.');
+      }
+    }
+    void checkSession();
+  }, []);
+
+  async function interact(current: NonNullable<typeof session>, action: 'signIn' | 'signOut') {
+    setSessionError('');
+    setInteraction(action);
+    try {
+      await current[action]();
+      if (action === 'signOut') {
+        location.assign('/');
+        return;
+      }
+    } catch {
+      setSessionError(`${action === 'signIn' ? 'Sign-in' : 'Sign-out'} failed. Reload and try again.`);
+    }
+    setInteraction(undefined);
+  }
+
+  const health = <Alert severity={status === 'connected' ? 'success' : status === 'unavailable' ? 'error' : 'info'}
+    role="status">{status === 'connected' ? 'API connected' : status === 'unavailable'
+      ? 'API unavailable. Reload to try again.' : 'Checking API connection...'}</Alert>;
+  const error = sessionError && <Alert severity="error">{sessionError}</Alert>;
+  // Let MSAL finish reading the redirect before changing the URL of an old bookmark.
+  if ((session !== undefined || sessionError) && pathname === '/' && new URLSearchParams(search).get('settings') === 'integrations') {
+    return <Navigate to={integrationsPath} replace />;
+  }
+
+  return <Box sx={{ minHeight: '100svh', display: 'flex', flexDirection: 'column' }}>
+    {session?.signedIn ? <Routes>
+      <Route element={<AppLayout showSettings={isAdmin === true} signingOut={interaction === 'signOut'} sessionError={sessionError}
+        signOut={() => { void interact(session, 'signOut'); }} />}>
+        <Route index element={<Stack spacing={2}>
+          <Typography variant="h1">Dashboard</Typography>
+          <Paper variant="outlined" sx={{ p: 2 }}>
+            <Stack spacing={1}>
+              <Typography variant="h2">Connectivity</Typography>
+              {health}
+            </Stack>
+          </Paper>
+        </Stack>} />
+        <Route path="settings" element={isAdmin ? <SettingsLayout /> : <Stack spacing={2}>
+          <Typography variant="h1">Settings</Typography>
+          {isAdmin === undefined ? <CircularProgress size={24} aria-label="Checking administrator access" />
+            : <Alert severity="warning">{adminRequired}</Alert>}
+        </Stack>}>
+          <Route index element={<Navigate to="integrations" replace />} />
+          <Route path="integrations" element={<IntegrationsBoundary>
+            <Suspense fallback={<CircularProgress size={24} aria-label="Loading integrations" />}>
+              <Integrations adminFetch={session.adminFetch} />
+            </Suspense>
+          </IntegrationsBoundary>} />
+        </Route>
+      </Route>
+    </Routes> : <Container component="main" maxWidth="sm"
+      sx={{ flex: 1, display: 'grid', placeItems: 'center', p: { xs: 2, sm: 3 } }}>
+      <Stack spacing={2} sx={{ alignItems: 'center', textAlign: 'center' }}>
+        <Typography variant="h1">Home Energy</Typography>
+        {health}
+        {error}
+        {viewingSettings && session !== undefined && <Alert severity="warning">{adminRequired}</Alert>}
+        {session && <Button variant="contained" startIcon={<Login />} disabled={!!interaction}
+          onClick={() => { void interact(session, 'signIn'); }}>
+          {interaction === 'signIn' ? 'Opening sign-in...' : 'Sign in with Microsoft'}
+        </Button>}
+        {session === undefined && !sessionError && <CircularProgress size={24} aria-label="Loading sign-in" />}
+        {viewingSettings && <Button component={NavLink} to="/">Back to Home Energy</Button>}
+      </Stack>
+    </Container>}
+    <Box component="footer" sx={{ mt: 'auto', p: 2, textAlign: 'center' }}>
+      <Typography variant="body2" color="text.secondary">Version {version}</Typography>
+    </Box>
+  </Box>;
+}
