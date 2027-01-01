@@ -1,0 +1,131 @@
+namespace Eklee.HomeEnergy;
+
+using Microsoft.Data.Sqlite;
+
+internal sealed record ThermostatSettings(long Revision, string? Account, bool Enabled, double? Latitude, double? Longitude);
+internal sealed record LatestHvacReading(long Id, string Name, DateTimeOffset? Observed, HvacReading? Reading, double? OutdoorCelsius);
+internal sealed record PreviousHvacReading(DateTimeOffset Observed, HvacActivity? Activity);
+
+internal sealed partial class HomeEnergyStore
+{
+    internal async Task<ThermostatSettings> ReadThermostatSettingsAsync(CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT revision, account, enabled, latitude, longitude FROM thermostat_settings WHERE id = 1;";
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct))
+            throw new InvalidDataException("Thermostat settings row is missing.");
+        return new(reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetString(1), reader.GetBoolean(2),
+            ReadDouble(reader, 3), ReadDouble(reader, 4));
+    }
+
+    internal async Task<bool> WriteThermostatSettingsAsync(ThermostatSettings settings, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE thermostat_settings SET revision = revision + 1, account = $account, enabled = $enabled,
+                latitude = $latitude, longitude = $longitude WHERE id = 1 AND revision = $revision;
+            """;
+        Add(command, "$account", settings.Account);
+        Add(command, "$enabled", settings.Enabled);
+        Add(command, "$latitude", settings.Latitude);
+        Add(command, "$longitude", settings.Longitude);
+        Add(command, "$revision", settings.Revision);
+        return await command.ExecuteNonQueryAsync(ct) == 1;
+    }
+
+    internal async Task<bool> SaveHvacPollAsync(long revision, DateTimeOffset observed, IReadOnlyList<HvacSample> samples,
+        double? outdoor, IReadOnlyDictionary<long, PreviousHvacReading> previous, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        await using var transaction = connection.BeginTransaction();
+        await using var guard = connection.CreateCommand();
+        guard.Transaction = transaction;
+        guard.CommandText = "SELECT 1 FROM thermostat_settings WHERE id = 1 AND revision = $revision AND enabled = 1;";
+        Add(guard, "$revision", revision);
+        if (await guard.ExecuteScalarAsync(ct) is null)
+            return false;
+
+        await using var device = connection.CreateCommand();
+        device.Transaction = transaction;
+        device.CommandText = """
+            INSERT INTO hvac_devices (id, name) VALUES ($id, $name)
+            ON CONFLICT (id) DO UPDATE SET name = excluded.name WHERE name <> excluded.name;
+            """;
+        var id = device.Parameters.AddWithValue("$id", 0L);
+        var name = device.Parameters.AddWithValue("$name", "");
+
+        await using var reading = connection.CreateCommand();
+        reading.Transaction = transaction;
+        reading.CommandText = """
+            INSERT INTO hvac_readings (device_id, observed, temperature, unit, humidity, mode, activity,
+                outdoor_celsius, runtime_start, runtime_activity)
+            VALUES ($id, $observed, $temperature, $unit, $humidity, $mode, $activity, $outdoor, $start, $runtime);
+            """;
+        var readingId = reading.Parameters.AddWithValue("$id", 0L);
+        Add(reading, "$observed", observed.ToUnixTimeMilliseconds());
+        Add(reading, "$outdoor", outdoor);
+        var temperature = reading.Parameters.AddWithValue("$temperature", 0d);
+        var unit = reading.Parameters.AddWithValue("$unit", "");
+        var humidity = reading.Parameters.AddWithValue("$humidity", DBNull.Value);
+        var mode = reading.Parameters.AddWithValue("$mode", DBNull.Value);
+        var activity = reading.Parameters.AddWithValue("$activity", DBNull.Value);
+        var runtimeStart = reading.Parameters.AddWithValue("$start", DBNull.Value);
+        var runtimeActivity = reading.Parameters.AddWithValue("$runtime", DBNull.Value);
+        foreach (var sample in samples)
+        {
+            id.Value = sample.Device.Id;
+            name.Value = sample.Device.Name;
+            await device.ExecuteNonQueryAsync(ct);
+            if (sample.Reading is not { } value)
+                continue;
+            readingId.Value = id.Value;
+            temperature.Value = value.Temperature;
+            unit.Value = value.Unit;
+            humidity.Value = DbValue(value.Humidity);
+            mode.Value = DbValue((int?)value.Mode);
+            activity.Value = DbValue((int?)value.Activity);
+            var bounded = value.Activity.HasValue && previous.TryGetValue(sample.Device.Id, out var prior) &&
+                prior.Activity.HasValue && prior.Observed.ToUnixTimeMilliseconds() < observed.ToUnixTimeMilliseconds() &&
+                observed - prior.Observed <= ThermostatCollector.Freshness;
+            var interval = bounded ? previous[sample.Device.Id] : null;
+            runtimeStart.Value = DbValue(interval?.Observed.ToUnixTimeMilliseconds());
+            runtimeActivity.Value = DbValue((int?)interval?.Activity);
+            await reading.ExecuteNonQueryAsync(ct);
+        }
+        await transaction.CommitAsync(ct);
+        return true;
+    }
+
+    internal async Task<LatestHvacReading[]> ReadLatestHvacAsync(CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT d.id, d.name, r.observed, r.temperature, r.unit, r.humidity, r.mode, r.activity, r.outdoor_celsius
+            FROM hvac_devices d LEFT JOIN hvac_readings r ON r.device_id = d.id AND r.observed =
+                (SELECT MAX(recent.observed) FROM hvac_readings recent WHERE recent.device_id = d.id)
+            ORDER BY d.name, d.id;
+            """;
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var readings = new List<LatestHvacReading>();
+        while (await reader.ReadAsync(ct))
+        {
+            var observed = reader.IsDBNull(2) ? (DateTimeOffset?)null : DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(2));
+            readings.Add(new(reader.GetInt64(0), reader.GetString(1), observed, observed is null ? null :
+                new(reader.GetDouble(3), reader.GetString(4), ReadDouble(reader, 5),
+                    reader.IsDBNull(6) ? null : (HvacMode)reader.GetInt32(6),
+                    reader.IsDBNull(7) ? null : (HvacActivity)reader.GetInt32(7)), ReadDouble(reader, 8)));
+        }
+        return readings.ToArray();
+    }
+
+    private static double? ReadDouble(SqliteDataReader reader, int ordinal) =>
+        reader.IsDBNull(ordinal) ? null : reader.GetDouble(ordinal);
+
+    private static object DbValue(object? value) => value ?? DBNull.Value;
+    private static void Add(SqliteCommand command, string name, object? value) =>
+        command.Parameters.AddWithValue(name, DbValue(value));
+}

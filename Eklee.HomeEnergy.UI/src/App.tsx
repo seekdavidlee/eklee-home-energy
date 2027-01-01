@@ -4,17 +4,20 @@ import HomeOutlined from '@mui/icons-material/HomeOutlined';
 import Login from '@mui/icons-material/Login';
 import Logout from '@mui/icons-material/Logout';
 import SettingsOutlined from '@mui/icons-material/SettingsOutlined';
+import ThermostatOutlined from '@mui/icons-material/ThermostatOutlined';
 import VpnKeyOutlined from '@mui/icons-material/VpnKeyOutlined';
 import { Navigate, NavLink, Outlet, Route, Routes, useLocation, useMatch } from 'react-router-dom';
 import { version } from '../package.json';
 import { loadBrowserAuth } from './auth';
 
 const Integrations = lazy(async () => ({ default: (await import('./Integrations')).Integrations }));
+const Thermostats = lazy(async () => ({ default: (await import('./Thermostats')).Thermostats }));
 const integrationsPath = '/settings/integrations';
+const thermostatsPath = '/settings/thermostats';
 const adminRequired = 'Administrator sign-in is required to view integrations.';
 const selected = { '&.active': { bgcolor: 'action.selected' } };
 
-class IntegrationsBoundary extends Component<{ children: ReactNode }> {
+class SettingsBoundary extends Component<{ children: ReactNode; section: string }> {
   state = { failed: false };
 
   static getDerivedStateFromError() {
@@ -23,7 +26,7 @@ class IntegrationsBoundary extends Component<{ children: ReactNode }> {
 
   render() {
     return this.state.failed
-      ? <Alert severity="error">Integrations could not be displayed. Reload to try again.</Alert>
+      ? <Alert severity="error">{this.props.section} could not be displayed. Reload to try again.</Alert>
       : this.props.children;
   }
 }
@@ -68,6 +71,10 @@ function SettingsLayout() {
           <ListItemIcon sx={{ minWidth: 36, color: 'inherit' }}><VpnKeyOutlined fontSize="small" /></ListItemIcon>
           <ListItemText primary="Integrations" />
         </ListItemButton>
+        <ListItemButton component={NavLink} to={thermostatsPath} end sx={{ borderRadius: 1, ...selected }}>
+          <ListItemIcon sx={{ minWidth: 36, color: 'inherit' }}><ThermostatOutlined fontSize="small" /></ListItemIcon>
+          <ListItemText primary="Thermostats" />
+        </ListItemButton>
       </List>
       <Outlet />
     </Box>
@@ -83,7 +90,9 @@ export function App() {
   const { pathname, search } = useLocation();
   const settingsIndex = useMatch('/settings');
   const integrations = useMatch(integrationsPath);
-  const viewingSettings = settingsIndex || integrations;
+  const thermostats = useMatch(thermostatsPath);
+  const viewingSettings = settingsIndex || integrations || thermostats;
+  const settingsAccessMessage = thermostats ? 'Administrator sign-in is required to view thermostats.' : adminRequired;
 
   useEffect(() => {
     async function checkHealth() {
@@ -159,14 +168,19 @@ export function App() {
         <Route path="settings" element={isAdmin ? <SettingsLayout /> : <Stack spacing={2}>
           <Typography variant="h1">Settings</Typography>
           {isAdmin === undefined ? <CircularProgress size={24} aria-label="Checking administrator access" />
-            : <Alert severity="warning">{adminRequired}</Alert>}
+            : <Alert severity="warning">{settingsAccessMessage}</Alert>}
         </Stack>}>
           <Route index element={<Navigate to="integrations" replace />} />
-          <Route path="integrations" element={<IntegrationsBoundary>
+          <Route path="integrations" element={<SettingsBoundary section="Integrations" key="integrations">
             <Suspense fallback={<CircularProgress size={24} aria-label="Loading integrations" />}>
               <Integrations adminFetch={session.adminFetch} />
             </Suspense>
-          </IntegrationsBoundary>} />
+          </SettingsBoundary>} />
+          <Route path="thermostats" element={<SettingsBoundary section="Thermostats" key="thermostats">
+            <Suspense fallback={<CircularProgress size={24} aria-label="Loading thermostats" />}>
+              <Thermostats adminFetch={session.adminFetch} />
+            </Suspense>
+          </SettingsBoundary>} />
         </Route>
       </Route>
     </Routes> : <Container component="main" maxWidth="sm"
@@ -175,7 +189,7 @@ export function App() {
         <Typography variant="h1">Home Energy</Typography>
         {health}
         {error}
-        {viewingSettings && session !== undefined && <Alert severity="warning">{adminRequired}</Alert>}
+        {viewingSettings && session !== undefined && <Alert severity="warning">{settingsAccessMessage}</Alert>}
         {session && <Button variant="contained" startIcon={<Login />} disabled={!!interaction}
           onClick={() => { void interact(session, 'signIn'); }}>
           {interaction === 'signIn' ? 'Opening sign-in...' : 'Sign in with Microsoft'}

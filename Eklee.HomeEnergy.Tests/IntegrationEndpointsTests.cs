@@ -242,12 +242,38 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         await using var history = await query.ExecuteReaderAsync();
         Assert.True(await history.ReadAsync());
         Assert.Equal("20270101184140", history.GetString(0));
+        Assert.True(await history.ReadAsync());
+        Assert.Equal("20270101210000", history.GetString(0));
         Assert.False(await history.ReadAsync());
     }
 
-    /// <summary>Verifies the initial migration can be rolled back and reapplied.</summary>
     [Fact]
-    public async Task GivenInitialMigration_WhenRolledBack_StartupReappliesIt()
+    public async Task ThermostatSetupRequiresAdminAndDoesNotEnableCollection()
+    {
+        const string path = "/api/admin/thermostats";
+        await using var app = Start(Path.Combine(_root.FullName, "thermostat-admin"));
+        using var anonymous = CreateClient(app);
+        using var user = CreateClient(app, isAdmin: false);
+        using var admin = CreateClient(app, isAdmin: true);
+        using var unauthorized = await anonymous.GetAsync(path);
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthorized.StatusCode);
+        using var forbidden = await user.PutAsJsonAsync($"{path}/account", new { username = "test", password = "test-only" });
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+        using var created = await admin.PutAsJsonAsync($"{path}/account", new { username = "test-account", password = "test-only" });
+        Assert.Equal(HttpStatusCode.NoContent, created.StatusCode);
+        using var enable = await admin.PutAsJsonAsync($"{path}/collection", new { enabled = true });
+        Assert.Equal(HttpStatusCode.Conflict, enable.StatusCode);
+        using var get = await admin.GetAsync(path);
+        var json = await ReadJsonAsync(get);
+        Assert.True(json.GetProperty("configured").GetBoolean());
+        Assert.False(json.GetProperty("enabled").GetBoolean());
+        Assert.DoesNotContain("test-only", json.GetRawText());
+        Assert.DoesNotContain("test-account", json.GetRawText());
+    }
+
+    /// <summary>Verifies the migrations can be rolled back in reverse order and reapplied.</summary>
+    [Fact]
+    public async Task GivenMigrations_WhenRolledBackInReverseOrder_StartupReappliesThem()
     {
         var data = Path.Combine(_root.FullName, "data");
         await using (var app = Start(data))
@@ -264,9 +290,12 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
             await using var transaction = connection.BeginTransaction();
             await using var command = connection.CreateCommand();
             command.Transaction = transaction;
-            command.CommandText = await File.ReadAllTextAsync(
-                Path.Combine(AppContext.BaseDirectory, "database", "20270101184140", "rollback.sql"));
-            await command.ExecuteNonQueryAsync();
+            foreach (var version in new[] { "20270101210000", "20270101184140" })
+            {
+                command.CommandText = await File.ReadAllTextAsync(
+                    Path.Combine(AppContext.BaseDirectory, "database", version, "rollback.sql"));
+                await command.ExecuteNonQueryAsync();
+            }
             await transaction.CommitAsync();
         }
 

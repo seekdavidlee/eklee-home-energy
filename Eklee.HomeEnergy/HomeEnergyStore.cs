@@ -15,7 +15,7 @@ internal interface IHomeEnergyStore
     Task<bool> IsActiveKeyAsync(string key, CancellationToken cancellationToken);
 }
 
-internal sealed class HomeEnergyStore(string databasePath) : IHomeEnergyStore
+internal sealed partial class HomeEnergyStore(string databasePath) : IHomeEnergyStore
 {
     internal const int KeyLength = 64;
 

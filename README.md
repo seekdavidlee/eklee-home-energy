@@ -4,9 +4,10 @@ description: Run, validate, and recover the standalone Home Energy service.
 ---
 
 Home Energy serves a React connectivity page and API from one ASP.NET Core
-process. It starts with no integration keys. It does not collect energy readings,
-poll thermostats, or calculate bills. HomeApp remains responsible for existing
-readings. `GET /api/health` remains anonymous and returns `{"status":"ok"}`.
+process. It starts with no integration keys or thermostat account and does not
+collect energy usage or calculate bills. Optional Honeywell TCC thermostat
+collection is off by default. `GET /api/health` remains anonymous and returns
+`{"status":"ok"}`.
 
 ## Development
 
@@ -139,16 +140,57 @@ requests; the old key's metadata remains visible.
 
 See [HomeEnergy.http](./Eklee.HomeEnergy/HomeEnergy.http) for request examples.
 
+## Honeywell TCC thermostat collection
+
+1. As the administrator, open **Settings > Thermostats**, save the Honeywell
+   Total Connect Comfort (TCC) username and password, and use **Test connection
+   and discover devices** to verify access. The test discovers devices but does
+   not enable collection or record history. Disable collection before testing
+   or replacing an account.
+2. Leave `Thermostats__AllowCollection` unset during the migration and on
+   preview deployments. Before production cutover, stop HomeApp's thermostat
+   poller. Only then set `Thermostats__AllowCollection=true` on one Home Energy
+   instance and restart it. In **Settings > Thermostats**, enable collection
+   and save. Home Energy does not switch off HomeApp, import its history, or
+   change its general weather features.
+3. Optionally enter latitude and longitude for the installation. Home Energy
+   uses the same Open-Meteo current-temperature source as HomeApp, but with its
+   own coordinates. It sends those coordinates to Open-Meteo (not the TCC
+   credentials). Leave both fields blank for indoor-only collection. A failed
+   weather request does not prevent indoor collection.
+
+The server polls TCC at startup if already enabled, then on a five-minute
+schedule without a browser. Settings changes take effect by the next scheduled
+poll; an in-flight poll cannot commit after settings change. Use **Refresh
+status** to see the latest saved readings and provider, weather, or storage
+errors. Past readings are marked stale after a failed or incomplete poll, when
+collection is disabled or awaiting a successful poll, or when they are more
+than five minutes and 30 seconds old. Missing readings are not recorded as zero
+or idle. Missing humidity, mode, activity, and outdoor temperature are unknown.
+Runtime estimates are bounded by consecutive saved readings with known
+activity; they do not bridge missing samples, settings changes, or restarts.
+
+The thermostat API at `/api/admin/thermostats` requires the same administrator
+authorization as integration-key management. `GET` returns the settings and
+latest stored device readings without credentials. `PUT /account` saves
+credentials, `PUT /collection` sets the independent enable flag and optional
+coordinates, and `POST /test` discovers devices with the saved account while
+collection is off. Integration keys cannot call any of these routes.
+
 ## Backup, restore, and upgrades
 
 1. Stop the container and make an offline copy of the entire `/data` volume,
-   including `home-energy.db` and any SQLite sidecars.
+   including `home-energy.db`, any SQLite sidecars, and `protection-keys/`.
    Do not copy just the database while the service is running.
-2. Protect the backup. Preserve your deployment configuration and secret
-   files separately.
+2. Protect the backup. TCC credentials are encrypted in SQLite with ASP.NET Core
+   Data Protection. Restrict access to the data volume and backups: the
+   `protection-keys/` directory can decrypt those credentials and must be retained
+   across container replacements. Preserve your deployment configuration and
+   other secret files separately.
 3. Restore the complete backup into a clean volume with the original
    ownership and permissions. Start the compatible image and check health
-   and key access. A restore reverts revocations to the snapshot date;
+   and key access. Start restored data with thermostat collection blocked until
+   the active poller is confirmed. A restore reverts revocations to the snapshot date;
    keep the restored service off the integration network until you verify or
    rotate keys that may have been revoked since the backup.
 
@@ -183,7 +225,9 @@ bash .github/scripts/smoke-test.sh home-energy:local
 The smoke test starts a temporary container, verifies the API and page, then
 removes the container. The .NET tests exercise delegated bearer authorization, integration
 keys over real loopback HTTPS, and backup and restore with isolated SQLite
-storage. These checks do not require or contact an Entra tenant. To browse the
+storage. Thermostat checks use simulated TCC and Open-Meteo responses to verify
+discovery, partial and failed polls, storage failure, recovery, and restart.
+These checks do not require or contact an Entra tenant. To browse the
 image without sign-in at `http://127.0.0.1:8080`:
 
 ```sh
