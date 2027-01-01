@@ -26,6 +26,9 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
       - name: Check release metadata
         env:
           BRANCH: ${{ github.head_ref || github.ref_name }}
@@ -35,6 +38,8 @@ jobs:
         run: |
           & ./.github/skills/tests/Test-CommitAndPush.ps1
           & ./.github/skills/tests/Test-ReleaseVersion.ps1
+      - name: Test service authorization and recovery
+        run: dotnet test Eklee.HomeEnergy.Tests -c Release
       - name: Build and smoke-test the service
         run: |
           docker build -t home-energy:ci .

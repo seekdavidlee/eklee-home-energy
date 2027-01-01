@@ -21,3 +21,34 @@ h1 {
 p {
   color: #8de5c8;
 }
+
+a {
+  color: #b7ffe6;
+}
+
+.settings {
+  box-sizing: border-box;
+  width: min(100vw, 46rem);
+  padding: 1rem;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.settings label {
+  display: block;
+  margin-block: 0.5rem;
+}
+
+button, input {
+  font: inherit;
+}
+
+.settings input {
+  box-sizing: border-box;
+  max-width: 100%;
+}
+
+.full-key {
+  display: block;
+  width: 100%;
+}
