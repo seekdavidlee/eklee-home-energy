@@ -19,7 +19,7 @@ internal static class ThermostatEndpoints
             .ProducesProblem(StatusCodes.Status502BadGateway);
         endpoints.MapPost("/test", TestAsync)
             .WithSummary("Test the saved Honeywell TCC account")
-            .WithDescription("Discovers devices and starts collection if at least one is found and the deployment allows it.")
+            .WithDescription("Discovers devices and starts collection if at least one is found.")
             .Produces<HvacDevice[]>()
             .Produces(StatusCodes.Status409Conflict)
             .ProducesProblem(StatusCodes.Status502BadGateway);
@@ -31,17 +31,15 @@ internal static class ThermostatEndpoints
         var settings = await store.ReadThermostatSettingsAsync(ct);
         var readings = await store.ReadLatestHvacAsync(ct);
         var status = collector.Status;
-        var running = collector.Allowed && settings.Enabled;
-        var current = running && status.Revision == settings.Revision;
+        var current = settings.Enabled && status.Revision == settings.Revision;
         var now = clock.GetUtcNow();
         return Results.Ok(new
         {
             configured = settings.Account is not null,
             settings.Enabled,
-            allowed = collector.Allowed,
             settings.Latitude,
             settings.Longitude,
-            error = current || (running && status.Revision is null) ? status.Error : null,
+            error = current || (settings.Enabled && status.Revision is null) ? status.Error : null,
             weatherError = current ? status.WeatherError : null,
             devices = readings.Select(device => new
             {
@@ -119,7 +117,7 @@ internal static class ThermostatEndpoints
             loggerFactory.CreateLogger(nameof(ThermostatEndpoints)).LogWarning("Honeywell TCC connection test failed.");
             return Results.Problem("Could not discover devices. Check the TCC credentials and provider connectivity.", statusCode: 502);
         }
-        if (devices.Length > 0 && collector.Allowed)
+        if (devices.Length > 0)
         {
             if (!await store.WriteThermostatSettingsAsync(settings with { Enabled = true }, ct))
                 return SettingsChanged();

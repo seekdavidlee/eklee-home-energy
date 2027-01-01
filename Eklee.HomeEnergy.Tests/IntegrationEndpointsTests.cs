@@ -322,19 +322,18 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         }
     }
 
-    /// <summary>Verifies discovery starts the hosted poller only when it finds devices and collection is allowed.</summary>
+    /// <summary>Verifies discovery starts the hosted poller only when it finds devices, without deployment configuration.</summary>
     [Theory]
-    [InlineData(true, false, false, HttpStatusCode.OK, true)]
-    [InlineData(false, false, false, HttpStatusCode.OK, false)]
-    [InlineData(true, true, false, HttpStatusCode.OK, false)]
-    [InlineData(true, false, true, HttpStatusCode.BadGateway, false)]
+    [InlineData(false, false, HttpStatusCode.OK, true)]
+    [InlineData(true, false, HttpStatusCode.OK, false)]
+    [InlineData(false, true, HttpStatusCode.BadGateway, false)]
     public async Task GivenSavedAccount_WhenTested_StartsCollectionOnlyAfterSuccessfulDiscovery(
-        bool allowed, bool noDevices, bool providerUnavailable, HttpStatusCode expectedStatus, bool starts)
+        bool noDevices, bool providerUnavailable, HttpStatusCode expectedStatus, bool starts)
     {
         const string path = "/api/admin/thermostats";
         var provider = new ThermostatCollectorTests.Provider { NoDevices = noDevices, ProviderUnavailable = providerUnavailable };
         await using var app = Start(Path.Combine(_root.FullName, "thermostat-test"), privateHttpUpstream: true,
-            thermostatProvider: provider, allowCollection: allowed);
+            thermostatProvider: provider);
         using var admin = CreateClient(app, isAdmin: true, https: false);
         using var account = await admin.PutAsJsonAsync($"{path}/account", new { username = "test", password = "test-only" });
         Assert.Equal(HttpStatusCode.NoContent, account.StatusCode);
@@ -403,8 +402,7 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
     }
 
     private WebApplicationFactory<Program> Start(string storagePath, string? webRoot = null, bool privateHttpUpstream = false,
-        ThermostatCollectorTests.Provider? thermostatProvider = null, bool allowCollection = false,
-        HttpMessageHandler? zipLookupHandler = null)
+        ThermostatCollectorTests.Provider? thermostatProvider = null, HttpMessageHandler? zipLookupHandler = null)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -413,7 +411,6 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
             ["Entra:ClientId"] = Spa,
             ["Entra:ApiClientId"] = Audience,
             ["Entra:AllowedUserObjectId"] = AdminObjectId,
-            ["Thermostats:AllowCollection"] = allowCollection.ToString(),
         };
         if (privateHttpUpstream)
         {

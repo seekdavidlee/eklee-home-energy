@@ -25,7 +25,7 @@ internal sealed class ThermostatAccount(IDataProtectionProvider provider)
 }
 
 internal sealed class ThermostatCollector(HomeEnergyStore store, ThermostatAccount account, Func<TccClient> createClient,
-    IHttpClientFactory clients, IConfiguration configuration, TimeProvider clock, ILogger<ThermostatCollector> logger)
+    IHttpClientFactory clients, TimeProvider clock, ILogger<ThermostatCollector> logger)
     : BackgroundService
 {
     internal const string WeatherClient = "ThermostatWeather";
@@ -44,7 +44,6 @@ internal sealed class ThermostatCollector(HomeEnergyStore store, ThermostatAccou
     private Dictionary<long, PreviousHvacReading> _previous = [];
     private volatile ThermostatPollStatus _status = new(null, [], null, null);
 
-    internal bool Allowed => configuration.GetValue<bool>("Thermostats:AllowCollection");
     internal ThermostatPollStatus Status => _status;
 
     internal void RequestPoll(long revision) => _pollRequests.Writer.TryWrite(revision);
@@ -91,7 +90,7 @@ internal sealed class ThermostatCollector(HomeEnergyStore store, ThermostatAccou
         {
             var settings = await store.ReadThermostatSettingsAsync(ct);
             revision = settings.Revision;
-            if (!Allowed || !settings.Enabled || settings.Account is null)
+            if (!settings.Enabled || settings.Account is null)
             {
                 _previous.Clear();
                 _client?.Dispose();

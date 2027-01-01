@@ -64,10 +64,10 @@ inspect forwarded scheme headers. Never expose the upstream port externally.
 Before running setup, select a `PREVIEW_BRANCH_IMAGE` built from a revision that
 supports the private HTTP upstream and no longer requires a storage protection
 certificate. The browser uses no Entra client secret.
-Keep thermostat collection blocked in preview. An administrator can set up
-an account without enabling background polling; do not use production TCC
-credentials for preview testing. See [thermostat setup](../README.md#honeywell-tcc-thermostat-collection)
-for the production opt-in and data protection requirements.
+Do not use production TCC credentials for preview testing. Saving an account
+does not start collection, but a connection test that finds a thermostat
+starts polling. See [thermostat setup](../README.md#honeywell-tcc-thermostat-collection)
+for setup and data protection requirements.
 If upgrading from the original shared-network preview, remove `PREVIEW_CADDY_IP`.
 Keep `PREVIEW_PROXY_NETWORK` to continue using the shared network, or unset it
 and switch Caddy to `127.0.0.1:18084`.

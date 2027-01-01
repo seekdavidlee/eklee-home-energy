@@ -38,7 +38,7 @@ Authorization: Bearer {{integrationKey}}
 DELETE {{baseUrl}}/api/admin/integration-keys/{{keyId}}
 Authorization: Bearer {{adminAccessToken}}
 
-### Test the saved TCC account (200; starts polling if allowed and devices are found)
+### Test the saved TCC account (200; starts polling if devices are found)
 POST {{baseUrl}}/api/admin/thermostats/test
 Authorization: Bearer {{adminAccessToken}}
 

@@ -6,15 +6,15 @@ import { Thermostats } from './Thermostats';
 
 afterEach(cleanup);
 
-test.each([true, false])('shows the collection status after discovery (allowed: %s)', async allowed => {
+test.each([true, false])('shows collection status after discovery (thermostats found: %s)', async found => {
   let enabled = false;
   const adminFetch = vi.fn((path: string) => {
     if (path.endsWith('/test')) {
-      enabled = allowed;
-      return Promise.resolve(Response.json([{ id: 2, name: 'Upstairs' }]));
+      enabled = found;
+      return Promise.resolve(Response.json(found ? [{ id: 2, name: 'Upstairs' }] : []));
     }
     return Promise.resolve(Response.json({
-      configured: true, enabled, allowed, latitude: null, longitude: null,
+      configured: true, enabled, latitude: null, longitude: null,
       devices: [{
         id: 1, name: 'Downstairs', observed: '2027-01-01T12:00:00Z', stale: true, outdoorCelsius: null,
         reading: { temperature: 68, unit: 'F', humidity: null, mode: null, activity: null },
@@ -25,9 +25,10 @@ test.each([true, false])('shows the collection status after discovery (allowed: 
   render(<Thermostats adminFetch={adminFetch} />);
 
   fireEvent.click(await screen.findByRole('button', { name: 'Test connection and discover devices' }));
-  expect(await screen.findByText('Discovered: Upstairs')).toBeTruthy();
-  if (allowed) {
-    expect(await screen.findByRole('button', { name: 'Stop collection' })).toBeTruthy();
+  expect(await screen.findByText(found ? 'Discovered: Upstairs' : 'No thermostats found.')).toBeTruthy();
+  if (found) {
+    expect(await screen.findByText('Five-minute collection is enabled.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Stop collection' })).toBeTruthy();
   } else {
     expect(screen.queryByRole('button', { name: 'Stop collection' })).toBeNull();
   }
@@ -45,7 +46,7 @@ test('saves coordinates only after a ZIP match is selected and discards a select
     if (path.includes('/weather-locations?')) return Promise.resolve(Response.json([location]));
     if (init?.method === 'PUT') return Promise.resolve(new Response(null, { status: 204 }));
     return Promise.resolve(Response.json({
-      configured: false, enabled: false, allowed: true, latitude: null, longitude: null, devices: [],
+      configured: false, enabled: false, latitude: null, longitude: null, devices: [],
     }));
   });
   render(<Thermostats adminFetch={adminFetch} />);

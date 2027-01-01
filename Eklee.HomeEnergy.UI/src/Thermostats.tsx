@@ -7,7 +7,6 @@ type WeatherLocation = { city: string; state: string; latitude: number; longitud
 type Status = {
   configured: boolean;
   enabled: boolean;
-  allowed: boolean;
   latitude: number | null;
   longitude: number | null;
   error: string | null;
@@ -30,7 +29,7 @@ async function getStatus(adminFetch: AdminFetch, signal?: AbortSignal): Promise<
   return response.json();
 }
 
-/** Manages the saved thermostat account and starts collection on a successful connection test when allowed. */
+/** Manages the saved thermostat account and starts collection when the connection test finds devices. */
 export function Thermostats({ adminFetch }: { adminFetch: AdminFetch }) {
   const [status, setStatus] = useState<Status>();
   const [username, setUsername] = useState('');
@@ -126,7 +125,6 @@ export function Thermostats({ adminFetch }: { adminFetch: AdminFetch }) {
     {status && <>
       {status.error && <Alert severity="error">{status.error}</Alert>}
       {status.weatherError && <Alert severity="warning">{status.weatherError}</Alert>}
-      {!status.allowed && <Alert severity="info">Collection is blocked until the operator allows it after HomeApp polling stops.</Alert>}
       <Paper variant="outlined" sx={{ p: 2 }}>
         <Stack component="form" spacing={2} onSubmit={event => { event.preventDefault(); void run('account'); }}>
           <Typography variant="h3">Honeywell TCC account</Typography>
@@ -141,10 +139,10 @@ export function Thermostats({ adminFetch }: { adminFetch: AdminFetch }) {
               onClick={() => { void run('test'); }}>Test connection and discover devices</Button>
           </Stack>
           {status.enabled && <Stack direction="row" useFlexGap spacing={1} sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
-            <Typography>{status.allowed ? 'Five-minute collection is enabled.' : 'Collection is enabled but blocked.'}</Typography>
+            <Typography>Five-minute collection is enabled.</Typography>
             <Button disabled={busy} onClick={() => { void run('stop'); }}>Stop collection</Button>
           </Stack>}
-          {!status.enabled && status.allowed && <Typography>A successful connection test starts collection.</Typography>}
+          {!status.enabled && <Typography>Finding at least one thermostat starts collection.</Typography>}
           {discovered && <Alert severity={discovered.length ? 'success' : 'warning'}>
             {discovered.length ? `Discovered: ${discovered.map(device => device.name).join(', ')}` : 'No thermostats found.'}
           </Alert>}

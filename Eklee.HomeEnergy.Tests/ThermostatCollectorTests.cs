@@ -5,7 +5,6 @@ using System.Text;
 using Eklee.HomeEnergy;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Data.Sqlite;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -131,10 +130,7 @@ public sealed class ThermostatCollectorTests : IDisposable
 
     private static ThermostatCollector Create(HomeEnergyStore store, ThermostatAccount account, Provider provider, TestClock clock) =>
         new(store, account, () => new TccClient(provider.CreateClient("tcc")), provider,
-            new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["Thermostats:AllowCollection"] = "true",
-            }).Build(), clock, NullLogger<ThermostatCollector>.Instance);
+            clock, NullLogger<ThermostatCollector>.Instance);
 
     public void Dispose()
     {
