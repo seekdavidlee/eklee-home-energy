@@ -48,9 +48,17 @@ The script creates or reuses the single-tenant `home-energy-app-spa` and
 the SPA redirect URI and API delegated scope, and adds that scope as a SPA
 permission. If Microsoft Entra returns `AADSTS650052` for a missing service
 principal, verify the configured tenant and application IDs, then rerun setup
-in that tenant. `-WhatIf` previews the operation. The script does not grant
-tenant consent, create a client secret, or deploy the service. Grant consent
-if your tenant requires it.
+in that tenant. If the SPA already has a redirect URI, omit
+`-ApplicationOrigin` to leave all redirect URIs unchanged:
+
+```powershell
+.\Deployment\Setup-Maintainer.ps1 -ConfigureApplication -TenantId $tenantId
+```
+
+Supply `-ApplicationOrigin` to configure the first redirect URI or add a new
+one. `-WhatIf` previews the operation. The script does not grant tenant
+consent, create a client secret, or deploy the service. Grant consent if your
+tenant requires it.
 
 1. Create two single-tenant Microsoft Entra registrations, one for the SPA
    and one for the API, using the script above or the Entra portal. Ensure

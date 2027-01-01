@@ -141,6 +141,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     $setup = Join-Path $PSScriptRoot '..\..\Deployment\Setup-Maintainer.ps1'
     & $setup -E2eOnly -TenantId $tenant -WhatIf
     & $setup -ConfigureApplication -TenantId $tenant -ApplicationOrigin 'https://energy.example.com:8443' -WhatIf
+    & $setup -ConfigureApplication -TenantId $tenant -WhatIf
 
     $mock = ${function:Invoke-E2eCommand}
     . $setup -TenantId $tenant
@@ -265,6 +266,14 @@ if ($MyInvocation.InvocationName -ne '.') {
     }
 
     $script:applicationFixture = @{ applications = @(); principals = @(); writes = 0 }
+    try {
+        Initialize-HomeEnergyApplication -Tenant $tenant
+        throw 'Setup accepted a missing origin with no existing SPA.'
+    } catch {
+        if ($_.Exception.Message -cne 'Specify -ApplicationOrigin when the runtime SPA has no redirect URI configured.') { throw }
+    }
+    Assert-Setup ($applicationFixture.writes -eq 0) 'Setup must not create incomplete registrations without an origin.'
+
     Initialize-HomeEnergyApplication -Tenant $tenant -Origin 'https://energy.example.com:8443'
     $apiApplication = @($applicationFixture.applications | Where-Object displayName -EQ 'home-energy-app-api')[0]
     $spaApplication = @($applicationFixture.applications | Where-Object displayName -EQ 'home-energy-app-spa')[0]
@@ -283,9 +292,16 @@ if ($MyInvocation.InvocationName -ne '.') {
 
     $applicationFixture.principals = @($applicationFixture.principals | Where-Object appId -EQ $spaApplication.appId)
     $applicationWrites = $applicationFixture.writes
-    Initialize-HomeEnergyApplication -Tenant $tenant -Origin 'https://energy.example.com:8443/'
+    Initialize-HomeEnergyApplication -Tenant $tenant
     Assert-Setup ($applicationFixture.writes -eq ($applicationWrites + 1) -and
-        $apiApplication.appId -in $applicationFixture.principals.appId) 'An existing setup must repair only the missing API principal.'
+        $apiApplication.appId -in $applicationFixture.principals.appId) 'Setup without an origin must repair only the missing API principal.'
+
+    $spaApplication.requiredResourceAccess = @()
+    $applicationWrites = $applicationFixture.writes
+    Initialize-HomeEnergyApplication -Tenant $tenant
+    Assert-Setup ($applicationFixture.writes -eq ($applicationWrites + 1) -and
+        $spaApplication.requiredResourceAccess[0].resourceAccess[0].id -ceq $scope.id -and
+        ($spaApplication.spa.redirectUris -join ',') -ceq 'https://energy.example.com:8443/') 'Setup without an origin must restore the permission without changing the redirect URI.'
 
     $applicationWrites = $applicationFixture.writes
     Initialize-HomeEnergyApplication -Tenant $tenant -Origin 'https://energy.example.com:8443/'

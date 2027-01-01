@@ -16,7 +16,8 @@
     Creates or updates the Home Energy runtime SPA and API registrations and ensures their service principals exist.
 .PARAMETER ApplicationOrigin
     HTTPS origin for the runtime SPA redirect URI, such as
-    https://energy.example.com:8443/.
+    https://energy.example.com:8443/. Required when the SPA has no redirect
+    URI. Omit it to keep existing redirect URIs unchanged.
 .PARAMETER TenantId
     The Entra tenant. Sign in to Azure CLI as a user in this tenant first.
 .PARAMETER GitHubRepository
@@ -25,6 +26,8 @@
     ./Deployment/Setup-Maintainer.ps1 -E2eOnly -TenantId $tenantId -WhatIf
 .EXAMPLE
     ./Deployment/Setup-Maintainer.ps1 -ConfigureApplication -TenantId $tenantId -ApplicationOrigin https://energy.example.com:8443/ -WhatIf
+.EXAMPLE
+    ./Deployment/Setup-Maintainer.ps1 -ConfigureApplication -TenantId $tenantId
 .NOTES
     Application setup requires Entra application permissions. E2E setup also
     requires app-role assignment permissions and GitHub repository administration access.
@@ -207,7 +210,7 @@ function Assert-HomeEnergyApplication {
 
 function Initialize-HomeEnergyApplication {
     param([guid]$Tenant, [string]$Origin)
-    $origin = ConvertTo-HomeEnergyApplicationOrigin $Origin
+    if ($Origin) { $Origin = ConvertTo-HomeEnergyApplicationOrigin $Origin }
     $account = Invoke-EntraJson @('account', 'show')
     if ($account.user.type -ne 'user' -or $account.tenantId -ne "$Tenant") {
         throw "Sign in with az login as a user in the selected tenant ($Tenant)."
@@ -219,6 +222,10 @@ function Initialize-HomeEnergyApplication {
     $spa = Get-HomeEnergyApplication $spaName
     if ($api) { Assert-HomeEnergyApplication $api Api }
     if ($spa) { Assert-HomeEnergyApplication $spa Spa }
+    $redirectUris = @($spa.spa.redirectUris | Where-Object { $_ })
+    if (-not $Origin -and -not $redirectUris.Count) {
+        throw 'Specify -ApplicationOrigin when the runtime SPA has no redirect URI configured.'
+    }
     if (-not $api) { $api = New-HomeEnergyApplication $apiName }
     if (-not $spa) { $spa = New-HomeEnergyApplication $spaName }
     Assert-HomeEnergyApplication $api Api
@@ -256,9 +263,10 @@ function Initialize-HomeEnergyApplication {
     if ($apiSettings.requestedAccessTokenVersion -ne 2) { $apiSettings.requestedAccessTokenVersion = 2 }
     if (-not $scopes.Count -or $api.api.requestedAccessTokenVersion -ne 2) { $apiUpdate.api = $apiSettings }
 
-    $redirectUris = @($spa.spa.redirectUris | Where-Object { $_ })
-    $addRedirectUri = $origin -cnotin $redirectUris
-    if ($addRedirectUri) { $redirectUris += $origin }
+    $spaUpdate = @{}
+    if ($Origin -and $Origin -cnotin $redirectUris) {
+        $spaUpdate.spa = @{ redirectUris = $redirectUris + $Origin }
+    }
     $requiredAccess = @($spa.requiredResourceAccess | Where-Object { $_ })
     $apiPermissions = @($requiredAccess | Where-Object { $_.resourceAppId -eq $api.appId })
     if ($apiPermissions.Count -gt 1) {
@@ -278,13 +286,9 @@ function Initialize-HomeEnergyApplication {
         $requiredAccess += @{ resourceAppId = $api.appId; resourceAccess = @(@{ id = $scope.id; type = 'Scope' }) }
     }
 
+    if ($addApiPermission) { $spaUpdate.requiredResourceAccess = $requiredAccess }
     if ($apiUpdate.Count) { Invoke-EntraWrite PATCH "$graph/applications/$($api.id)" $apiUpdate }
-    if ($addRedirectUri -or $addApiPermission) {
-        Invoke-EntraWrite PATCH "$graph/applications/$($spa.id)" @{
-            spa = @{ redirectUris = $redirectUris }
-            requiredResourceAccess = $requiredAccess
-        }
-    }
+    if ($spaUpdate.Count) { Invoke-EntraWrite PATCH "$graph/applications/$($spa.id)" $spaUpdate }
 
     $null = Get-EntraPrincipal $api.appId
     $null = Get-EntraPrincipal $spa.appId
@@ -431,12 +435,14 @@ if ($MyInvocation.InvocationName -ne '.') {
     }
     if ($TenantId -eq [guid]::Empty) { throw 'Specify a non-empty Entra tenant ID.' }
     if ($ConfigureApplication) {
-        if ([string]::IsNullOrWhiteSpace($ApplicationOrigin)) {
-            throw 'Specify -ApplicationOrigin when using -ConfigureApplication.'
+        $operation = 'Configure Home Energy SPA and API registrations and service principals'
+        if ($PSBoundParameters.ContainsKey('ApplicationOrigin')) {
+            $ApplicationOrigin = ConvertTo-HomeEnergyApplicationOrigin $ApplicationOrigin
+            $operation += " for $ApplicationOrigin"
+        } else {
+            $operation += ' without changing redirect URIs'
         }
-        $ApplicationOrigin = ConvertTo-HomeEnergyApplicationOrigin $ApplicationOrigin
-        if ($PSCmdlet.ShouldProcess("Entra tenant $TenantId",
-                "Configure Home Energy SPA and API registrations and service principals for $ApplicationOrigin")) {
+        if ($PSCmdlet.ShouldProcess("Entra tenant $TenantId", $operation)) {
             Initialize-HomeEnergyApplication -Tenant $TenantId -Origin $ApplicationOrigin
         }
     } else {
