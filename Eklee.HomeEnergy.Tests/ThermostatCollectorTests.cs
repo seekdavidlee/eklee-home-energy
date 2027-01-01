@@ -149,9 +149,10 @@ public sealed class ThermostatCollectorTests : IDisposable
         internal void Advance() => _time += TimeSpan.FromMinutes(5);
     }
 
-    private sealed class Provider : IHttpClientFactory
+    internal sealed class Provider : IHttpClientFactory
     {
         internal bool Partial { get; set; }
+        internal bool NoDevices { get; set; }
         internal bool ProviderUnavailable { get; set; }
         internal bool WeatherUnavailable { get; set; }
         internal int Logins { get; private set; }
@@ -173,6 +174,7 @@ public sealed class ThermostatCollectorTests : IDisposable
                 var body = path switch
                 {
                     "/" => "{}",
+                    "/Location/GetLocationListData" when provider.NoDevices => "[]",
                     "/Location/GetLocationListData" => """[{"Devices":[{"DeviceID":1,"Name":"Downstairs"},{"DeviceID":2,"Name":"Upstairs"}]}]""",
                     "/Device/CheckDataSession/1" when provider.Partial =>
                         """{"success":true,"deviceLive":true,"communicationLost":false,"latestData":{"uiData":{"DispTemperature":69,"DisplayUnits":"F"}}}""",

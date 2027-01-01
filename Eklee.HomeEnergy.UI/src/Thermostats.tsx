@@ -1,8 +1,9 @@
-import { Alert, Button, Checkbox, CircularProgress, FormControlLabel, Paper, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Button, CircularProgress, Paper, Stack, TextField, Typography } from '@mui/material';
 import { useEffect, useState } from 'react';
 import type { AdminFetch } from './auth';
 
 type Device = { id: number; name: string };
+type WeatherLocation = { city: string; state: string; latitude: number; longitude: number };
 type Status = {
   configured: boolean;
   enabled: boolean;
@@ -29,13 +30,15 @@ async function getStatus(adminFetch: AdminFetch, signal?: AbortSignal): Promise<
   return response.json();
 }
 
+/** Manages the saved thermostat account and starts collection on a successful connection test when allowed. */
 export function Thermostats({ adminFetch }: { adminFetch: AdminFetch }) {
   const [status, setStatus] = useState<Status>();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [enabled, setEnabled] = useState(false);
-  const [latitude, setLatitude] = useState('');
-  const [longitude, setLongitude] = useState('');
+  const [zip, setZip] = useState('');
+  const [locations, setLocations] = useState<WeatherLocation[]>([]);
+  const [locationIndex, setLocationIndex] = useState('');
+  const selectedLocation = locationIndex === '' ? undefined : locations[Number(locationIndex)];
   const [busy, setBusy] = useState(true);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -43,9 +46,6 @@ export function Thermostats({ adminFetch }: { adminFetch: AdminFetch }) {
 
   function apply(next: Status) {
     setStatus(next);
-    setEnabled(next.enabled);
-    setLatitude(next.latitude?.toString() ?? '');
-    setLongitude(next.longitude?.toString() ?? '');
   }
 
   useEffect(() => {
@@ -57,17 +57,32 @@ export function Thermostats({ adminFetch }: { adminFetch: AdminFetch }) {
     return () => lifetime.abort();
   }, [adminFetch]);
 
-  async function run(action: 'refresh' | 'account' | 'collection' | 'test') {
+  async function run(action: 'refresh' | 'account' | 'lookup' | 'weather' | 'clear-weather' | 'stop' | 'test') {
     setBusy(true);
     setError('');
     setMessage('');
     if (action === 'account' || action === 'test') setDiscovered(undefined);
     try {
+      if (action === 'lookup') {
+        setLocations([]);
+        setLocationIndex('');
+        if (!/^[0-9]{5}$/.test(zip)) throw new Error('Enter a five-digit US ZIP code.');
+        const response = await adminFetch(`${endpoint}/weather-locations?zip=${zip}`, {
+          signal: AbortSignal.timeout(10000),
+        });
+        if (response.status === 404) throw new Error('No US location was found for this ZIP code.');
+        if (!response.ok) throw new Error('Weather location lookup is unavailable. Try again.');
+        setLocations(await response.json());
+        return;
+      }
+      if (action === 'weather' && !selectedLocation) throw new Error('Confirm a city and state before saving.');
       if (action !== 'refresh') {
-        const body = action === 'account' ? { username, password } : {
-          enabled, latitude: latitude.trim() ? Number(latitude) : null, longitude: longitude.trim() ? Number(longitude) : null,
+        const body = action === 'account' ? { username, password } : action === 'stop' ? { enabled: false } : {
+          latitude: action === 'weather' ? selectedLocation?.latitude : null,
+          longitude: action === 'weather' ? selectedLocation?.longitude : null,
         };
-        const response = await adminFetch(`${endpoint}/${action}`, {
+        const route = action === 'weather' || action === 'clear-weather' || action === 'stop' ? 'collection' : action;
+        const response = await adminFetch(`${endpoint}/${route}`, {
           method: action === 'test' ? 'POST' : 'PUT',
           ...(action === 'test' ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
           signal: AbortSignal.timeout(35000),
@@ -80,13 +95,19 @@ export function Thermostats({ adminFetch }: { adminFetch: AdminFetch }) {
         }
         if (action === 'test') {
           setDiscovered(await response.json());
-          return;
-        }
-        if (action === 'account') {
+        } else if (action === 'account') {
           setUsername('');
           setPassword('');
+          setMessage('TCC account saved.');
+        } else {
+          if (action === 'weather' || action === 'clear-weather') {
+            setZip('');
+            setLocations([]);
+            setLocationIndex('');
+          }
+          setMessage(action === 'stop' ? 'Collection stopped.'
+            : action === 'clear-weather' ? 'Weather location cleared.' : 'Weather location saved.');
         }
-        setMessage(action === 'account' ? 'TCC account saved.' : 'Collection settings saved.');
       }
       apply(await getStatus(adminFetch));
     } catch (failure) {
@@ -119,26 +140,48 @@ export function Thermostats({ adminFetch }: { adminFetch: AdminFetch }) {
             <Button disabled={busy || !status.configured || status.enabled}
               onClick={() => { void run('test'); }}>Test connection and discover devices</Button>
           </Stack>
-          {status.enabled && <Typography>Disable collection to replace or test the account.</Typography>}
+          {status.enabled && <Stack direction="row" useFlexGap spacing={1} sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+            <Typography>{status.allowed ? 'Five-minute collection is enabled.' : 'Collection is enabled but blocked.'}</Typography>
+            <Button disabled={busy} onClick={() => { void run('stop'); }}>Stop collection</Button>
+          </Stack>}
+          {!status.enabled && status.allowed && <Typography>A successful connection test starts collection.</Typography>}
           {discovered && <Alert severity={discovered.length ? 'success' : 'warning'}>
             {discovered.length ? `Discovered: ${discovered.map(device => device.name).join(', ')}` : 'No thermostats found.'}
           </Alert>}
         </Stack>
       </Paper>
       <Paper variant="outlined" sx={{ p: 2 }}>
-        <Stack component="form" spacing={2} onSubmit={event => { event.preventDefault(); void run('collection'); }}>
-          <Typography variant="h3">Collection</Typography>
-          <FormControlLabel label="Enable five-minute collection" control={<Checkbox checked={enabled}
-            disabled={busy || (!enabled && (!status.allowed || !status.configured))}
-            onChange={event => setEnabled(event.target.checked)} />} />
-          <Typography>Optional: enter coordinates to include outdoor temperature from Open-Meteo.</Typography>
-          <TextField label="Latitude" type="number" value={latitude} disabled={busy}
-            slotProps={{ htmlInput: { min: -90, max: 90, step: 'any' } }}
-            onChange={event => setLatitude(event.target.value)} />
-          <TextField label="Longitude" type="number" value={longitude} disabled={busy}
-            slotProps={{ htmlInput: { min: -180, max: 180, step: 'any' } }}
-            onChange={event => setLongitude(event.target.value)} />
-          <Button type="submit" disabled={busy} sx={{ alignSelf: 'start' }}>Save collection settings</Button>
+        <Stack component="form" spacing={2} onSubmit={event => {
+          event.preventDefault();
+          void run(selectedLocation ? 'weather' : 'lookup');
+        }}>
+          <Typography variant="h3">Outdoor temperature</Typography>
+          <Typography>Optional: look up a US ZIP code with Open-Meteo to include outdoor temperature.</Typography>
+          <Typography>{status.latitude !== null && status.longitude !== null
+            ? `Saved coordinates: ${status.latitude}, ${status.longitude}` : 'No weather location saved.'}</Typography>
+          <TextField label="US ZIP code" value={zip} disabled={busy} autoComplete="postal-code"
+            slotProps={{ htmlInput: { inputMode: 'numeric', maxLength: 5 } }}
+            onChange={event => {
+              setZip(event.target.value);
+              setLocations([]);
+              setLocationIndex('');
+            }} />
+          <Button type="button" onClick={() => { void run('lookup'); }} disabled={busy || !zip}
+            sx={{ alignSelf: 'start' }}>Look up ZIP code</Button>
+          {locations.length > 0 && <TextField select label="Confirm city and state" value={locationIndex} disabled={busy}
+            slotProps={{ select: { native: true }, inputLabel: { shrink: true } }}
+            onChange={event => setLocationIndex(event.target.value)}>
+            <option value="" disabled>Choose a location</option>
+            {locations.map((location, index) => <option
+              key={JSON.stringify([location.city, location.state, location.latitude, location.longitude])} value={index}>
+              {`${location.city}, ${location.state} (${location.latitude}, ${location.longitude})`}
+            </option>)}
+          </TextField>}
+          <Stack direction="row" useFlexGap spacing={1} sx={{ flexWrap: 'wrap' }}>
+            <Button type="submit" disabled={busy || !selectedLocation}>Save weather location</Button>
+            {status.latitude !== null && status.longitude !== null &&
+              <Button type="button" disabled={busy} onClick={() => { void run('clear-weather'); }}>Clear weather location</Button>}
+          </Stack>
         </Stack>
       </Paper>
       <Typography variant="h3">Latest stored readings</Typography>

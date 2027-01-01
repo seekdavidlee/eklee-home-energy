@@ -4,6 +4,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading.Channels;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Data.Sqlite;
 
@@ -32,6 +33,11 @@ internal sealed class ThermostatCollector(HomeEnergyStore store, ThermostatAccou
     internal static readonly TimeSpan Freshness = Interval + TimeSpan.FromSeconds(30);
     internal const string StorageError = "Thermostat storage is unavailable. Check the service logs and persistent volume.";
     internal const string ProviderError = "Could not read all thermostats from Honeywell TCC. Check the account and provider connectivity.";
+    private readonly Channel<long> _pollRequests = Channel.CreateBounded<long>(new BoundedChannelOptions(1)
+    {
+        FullMode = BoundedChannelFullMode.DropOldest,
+        SingleReader = true,
+    });
     private TccClient? _client;
     private string? _sessionAccount;
     private long? _previousRevision;
@@ -41,15 +47,35 @@ internal sealed class ThermostatCollector(HomeEnergyStore store, ThermostatAccou
     internal bool Allowed => configuration.GetValue<bool>("Thermostats:AllowCollection");
     internal ThermostatPollStatus Status => _status;
 
+    internal void RequestPoll(long revision) => _pollRequests.Writer.TryWrite(revision);
+
+    /// <inheritdoc/>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(Interval, clock);
         try
         {
-            do
+            while (!stoppingToken.IsCancellationRequested)
             {
+                var started = clock.GetTimestamp();
                 await PollAsync(stoppingToken);
-            } while (await timer.WaitForNextTickAsync(stoppingToken));
+                var remaining = Interval - clock.GetElapsedTime(started);
+                if (remaining <= TimeSpan.Zero)
+                    continue;
+                using var timer = new CancellationTokenSource(remaining, clock);
+                using var wait = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, timer.Token);
+                try
+                {
+                    long requestedRevision;
+                    do
+                    {
+                        requestedRevision = await _pollRequests.Reader.ReadAsync(wait.Token);
+                    } while (requestedRevision <= Status.Revision);
+                }
+                catch (OperationCanceledException) when (timer.IsCancellationRequested && !stoppingToken.IsCancellationRequested)
+                {
+                    // The next scheduled poll is due.
+                }
+            }
         }
         finally
         {

@@ -27,6 +27,16 @@ builder.Services.AddHttpClient(ThermostatCollector.WeatherClient, client =>
     AllowAutoRedirect = false,
     ActivityHeadersPropagator = null,
 }).RemoveAllLoggers();
+builder.Services.AddHttpClient<IWeatherZipLookup, WeatherZipLookup>(client =>
+{
+    client.BaseAddress = new Uri("https://geocoding-api.open-meteo.com/");
+    client.Timeout = TimeSpan.FromSeconds(5);
+    client.MaxResponseContentBufferSize = 512 * 1024;
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+{
+    AllowAutoRedirect = false,
+    ActivityHeadersPropagator = null,
+}).RemoveAllLoggers();
 builder.Services.AddSingleton<ThermostatCollector>();
 builder.Services.AddHostedService(services => services.GetRequiredService<ThermostatCollector>());
 builder.Services.AddOpenApi();

@@ -1,5 +1,7 @@
 namespace Eklee.HomeEnergy;
 
+using System.Text.Json;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 
 internal static class ThermostatEndpoints
@@ -10,7 +12,17 @@ internal static class ThermostatEndpoints
         endpoints.MapGet("", GetAsync);
         endpoints.MapPut("/account", SaveAccountAsync).WithMetadata(new RequestSizeLimitAttribute(8192));
         endpoints.MapPut("/collection", SaveCollectionAsync).WithMetadata(new RequestSizeLimitAttribute(8192));
-        endpoints.MapPost("/test", TestAsync);
+        endpoints.MapGet("/weather-locations", FindWeatherLocationsAsync)
+            .WithSummary("Look up weather locations by US ZIP code")
+            .WithDescription("Returns matching cities and states without changing the saved weather location.")
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status502BadGateway);
+        endpoints.MapPost("/test", TestAsync)
+            .WithSummary("Test the saved Honeywell TCC account")
+            .WithDescription("Discovers devices and starts collection if at least one is found and the deployment allows it.")
+            .Produces<HvacDevice[]>()
+            .Produces(StatusCodes.Status409Conflict)
+            .ProducesProblem(StatusCodes.Status502BadGateway);
     }
 
     private static async Task<IResult> GetAsync(HomeEnergyStore store, ThermostatCollector collector, TimeProvider clock,
@@ -53,48 +65,79 @@ internal static class ThermostatEndpoints
         return await WriteAsync(store, settings with { Account = account.Protect(username, request.Password) }, ct);
     }
 
-    private static async Task<IResult> SaveCollectionAsync(CollectionRequest request, HomeEnergyStore store,
-        ThermostatCollector collector, CancellationToken ct)
+    private static async Task<IResult> SaveCollectionAsync(CollectionRequest request, HomeEnergyStore store, CancellationToken ct)
     {
-        if (request.Enabled is not bool enabled)
-            return Invalid("enabled", "Choose whether collection is enabled.");
+        if (request.Enabled is true)
+            return Results.Conflict(new { message = "Test the saved TCC account to start collection." });
         if ((request.Latitude.HasValue != request.Longitude.HasValue) ||
             request.Latitude is < -90 or > 90 || request.Longitude is < -180 or > 180)
             return Invalid("coordinates", "Enter both valid coordinates or leave both blank.");
         var settings = await store.ReadThermostatSettingsAsync(ct);
-        if (enabled && (!collector.Allowed || settings.Account is null))
-            return Results.Conflict(new { message = "Enabling collection requires a saved TCC account and operator approval." });
-        return await WriteAsync(store, settings with
+        return await WriteAsync(store, request.Enabled is false ? settings with { Enabled = false } : settings with
         {
-            Enabled = enabled, Latitude = request.Latitude, Longitude = request.Longitude,
+            Latitude = request.Latitude, Longitude = request.Longitude,
         }, ct);
     }
 
+    private static async Task<Results<Ok<WeatherLocationResponse[]>, ValidationProblem, ProblemHttpResult>>
+        FindWeatherLocationsAsync(string? zip, IWeatherZipLookup lookup, ILoggerFactory loggerFactory, CancellationToken ct)
+    {
+        if (zip is not { Length: 5 } || !zip.All(char.IsAsciiDigit))
+            return TypedResults.ValidationProblem(new Dictionary<string, string[]>
+            {
+                ["zip"] = ["Enter a five-digit US ZIP code."],
+            });
+        try
+        {
+            var locations = await lookup.FindAsync(zip, ct);
+            return locations.Length > 0 ? TypedResults.Ok(locations)
+                : TypedResults.Problem("No US location was found for this ZIP code.", statusCode: 404);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested &&
+            ex is HttpRequestException or IOException or InvalidDataException or JsonException or OperationCanceledException)
+        {
+            loggerFactory.CreateLogger(nameof(ThermostatEndpoints))
+                .LogWarning("Open-Meteo ZIP lookup failed ({ErrorType}).", ex.GetType().Name);
+            return TypedResults.Problem("Weather location lookup is unavailable. Try again.", statusCode: 502);
+        }
+    }
+
     private static async Task<IResult> TestAsync(HomeEnergyStore store, ThermostatAccount account, Func<TccClient> createClient,
-        TimeProvider clock, ILoggerFactory loggerFactory, CancellationToken ct)
+        ThermostatCollector collector, TimeProvider clock, ILoggerFactory loggerFactory, CancellationToken ct)
     {
         var settings = await store.ReadThermostatSettingsAsync(ct);
         if (settings.Account is null || settings.Enabled)
             return Results.Conflict(new { message = "Save a TCC account and keep collection disabled before testing." });
         using var client = createClient();
+        HvacDevice[] devices;
         try
         {
-            return Results.Ok(await client.DiscoverAsync(account.Read(settings.Account), clock.GetLocalNow(), ct));
+            devices = await client.DiscoverAsync(account.Read(settings.Account), clock.GetLocalNow(), ct);
         }
         catch (Exception ex) when (TccClient.IsProviderFailure(ex) && !ct.IsCancellationRequested)
         {
             loggerFactory.CreateLogger(nameof(ThermostatEndpoints)).LogWarning("Honeywell TCC connection test failed.");
             return Results.Problem("Could not discover devices. Check the TCC credentials and provider connectivity.", statusCode: 502);
         }
+        if (devices.Length > 0 && collector.Allowed)
+        {
+            if (!await store.WriteThermostatSettingsAsync(settings with { Enabled = true }, ct))
+                return SettingsChanged();
+            collector.RequestPoll(settings.Revision + 1);
+        }
+        return Results.Ok(devices);
     }
 
     private static async Task<IResult> WriteAsync(HomeEnergyStore store, ThermostatSettings settings, CancellationToken ct) =>
-        await store.WriteThermostatSettingsAsync(settings, ct) ? Results.NoContent() :
-            Results.Conflict(new { message = "Thermostat settings changed. Refresh and retry." });
+        await store.WriteThermostatSettingsAsync(settings, ct) ? Results.NoContent() : SettingsChanged();
+
+    private static IResult SettingsChanged() =>
+        Results.Conflict(new { message = "Thermostat settings changed. Refresh and retry." });
 
     private static IResult Invalid(string field, string message) =>
         Results.ValidationProblem(new Dictionary<string, string[]> { [field] = [message] });
 
     private sealed record AccountRequest(string? Username, string? Password);
+    /// <summary>Stops collection or updates the optional weather coordinates.</summary>
     private sealed record CollectionRequest(bool? Enabled, double? Latitude, double? Longitude);
 }

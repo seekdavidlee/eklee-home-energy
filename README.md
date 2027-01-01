@@ -144,25 +144,29 @@ See [HomeEnergy.http](./Eklee.HomeEnergy/HomeEnergy.http) for request examples.
 
 1. As the administrator, open **Settings > Thermostats**, save the Honeywell
    Total Connect Comfort (TCC) username and password, and use **Test connection
-   and discover devices** to verify access. The test discovers devices but does
-   not enable collection or record history. Disable collection before testing
-   or replacing an account.
+   and discover devices** to verify access. If the test finds at least one
+   thermostat and the deployment allows collection, polling starts immediately.
+   Otherwise, collection stays off. Select **Stop collection** before retesting
+   or replacing the account.
 2. Leave `Thermostats__AllowCollection` unset during the migration and on
    preview deployments. Before production cutover, stop HomeApp's thermostat
    poller. Only then set `Thermostats__AllowCollection=true` on one Home Energy
-   instance and restart it. In **Settings > Thermostats**, enable collection
-   and save. Home Energy does not switch off HomeApp, import its history, or
-   change its general weather features.
-3. Optionally enter latitude and longitude for the installation. Home Energy
-   uses the same Open-Meteo current-temperature source as HomeApp, but with its
-   own coordinates. It sends those coordinates to Open-Meteo (not the TCC
-   credentials). Leave both fields blank for indoor-only collection. A failed
-   weather request does not prevent indoor collection.
+   instance and restart it. Run the connection test to begin collection if it
+   is not already enabled. Home Energy does not switch off HomeApp, import its
+   history, or change its general weather features.
+3. To include outdoor temperature, enter a five-digit US ZIP code, select
+   **Look up ZIP code**, confirm the city and state, then select **Save weather
+   location**. Like HomeApp, Home Energy sends the ZIP code to Open-Meteo for
+   lookup and uses the confirmed location's representative coordinates for
+   weather requests. It does not send TCC credentials to Open-Meteo. Only the
+   coordinates are saved; existing coordinates are kept until replaced or
+   cleared. Skip this step or select **Clear weather location** for indoor-only
+   collection. A failed weather request does not prevent indoor collection.
 
 The server polls TCC at startup if already enabled, then on a five-minute
-schedule without a browser. Settings changes take effect by the next scheduled
-poll; an in-flight poll cannot commit after settings change. Use **Refresh
-status** to see the latest saved readings and provider, weather, or storage
+schedule without a browser. Stopping collection prevents in-flight readings
+from being saved. Weather location changes take effect by the next scheduled
+poll. Use **Refresh status** to see the latest saved readings and provider, weather, or storage
 errors. Past readings are marked stale after a failed or incomplete poll, when
 collection is disabled or awaiting a successful poll, or when they are more
 than five minutes and 30 seconds old. Missing readings are not recorded as zero
@@ -173,9 +177,12 @@ activity; they do not bridge missing samples, settings changes, or restarts.
 The thermostat API at `/api/admin/thermostats` requires the same administrator
 authorization as integration-key management. `GET` returns the settings and
 latest stored device readings without credentials. `PUT /account` saves
-credentials, `PUT /collection` sets the independent enable flag and optional
-coordinates, and `POST /test` discovers devices with the saved account while
-collection is off. Integration keys cannot call any of these routes.
+credentials. `POST /test` discovers devices with the saved account while
+collection is off and starts collection when it finds a device and the deployment
+allows it. `GET /weather-locations?zip=02108` looks up matching US cities and
+states without saving a location. `PUT /collection` stops collection with `{"enabled":false}` or
+updates the optional coordinates when `enabled` is omitted. Integration keys
+cannot call any of these routes.
 
 ## Backup, restore, and upgrades
 
