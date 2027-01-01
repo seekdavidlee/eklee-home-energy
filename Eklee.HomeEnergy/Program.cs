@@ -1,25 +1,11 @@
 using Eklee.HomeEnergy;
-using Microsoft.AspNetCore.DataProtection;
 
 var builder = WebApplication.CreateBuilder(args);
 var storagePath = builder.Configuration["Storage:Directory"]
     ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Eklee.HomeEnergy");
 Directory.CreateDirectory(storagePath);
-using var certificate = HomeEnergyAuth.LoadProtectionCertificate(builder.Configuration);
-var protection = builder.Services.AddDataProtection().SetApplicationName("Eklee.HomeEnergy");
-if (certificate is null)
-{
-    protection.UseEphemeralDataProtectionProvider();
-}
-else
-{
-    protection.PersistKeysToFileSystem(Directory.CreateDirectory(Path.Combine(storagePath, "keys")))
-        .ProtectKeysWithCertificate(certificate).UnprotectKeysWithAnyCertificate(certificate);
-}
-
-var browserAuth = builder.Services.AddHomeEnergyAuth(builder.Configuration, certificate is not null);
-builder.Services.AddSingleton<IHomeEnergyStore>(services => new HomeEnergyStore(
-    Path.Combine(storagePath, "home-energy.db"), services.GetRequiredService<IDataProtectionProvider>()));
+var browserAuth = builder.Services.AddHomeEnergyAuth(builder.Configuration);
+builder.Services.AddSingleton<IHomeEnergyStore>(new HomeEnergyStore(Path.Combine(storagePath, "home-energy.db")));
 builder.Services.AddOpenApi();
 builder.Services.AddProblemDetails();
 

@@ -13,20 +13,6 @@ GET {{baseUrl}}/api/auth/config
 GET {{baseUrl}}/api/auth/session
 Authorization: Bearer {{adminAccessToken}}
 
-### Read deployment settings (200 as admin, 403 as non-admin)
-GET {{baseUrl}}/api/admin/settings
-Authorization: Bearer {{adminAccessToken}}
-
-### Set the time zone without changing the existing provider secret (200)
-PUT {{baseUrl}}/api/admin/settings
-Authorization: Bearer {{adminAccessToken}}
-Content-Type: application/json
-
-{
-  "timeZone": "America/Chicago",
-  "providerSecret": null
-}
-
 ### List integration key metadata (200)
 GET {{baseUrl}}/api/admin/integration-keys
 Authorization: Bearer {{adminAccessToken}}

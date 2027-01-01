@@ -10,7 +10,7 @@ over loopback or an optional shared Docker network.
 
 ## Prepare the server
 
-1. Install Docker Engine, the Compose v2 plugin, and OpenSSL. Use an amd64 Ubuntu
+1. Install Docker Engine and the Compose v2 plugin. Use an amd64 Ubuntu
    host and an operator account that already has Docker access. Run
    `docker login ghcr.io` as that same account if the package is private.
 2. Point a dedicated preview hostname at the existing Caddy server. The
@@ -62,7 +62,8 @@ The preview allows authentication on its private HTTP upstream and does not
 inspect forwarded scheme headers. Never expose the upstream port externally.
 
 Before running setup, select a `PREVIEW_BRANCH_IMAGE` built from a revision that
-supports the private HTTP upstream. The browser uses no Entra client secret.
+supports the private HTTP upstream and no longer requires a storage protection
+certificate. The browser uses no Entra client secret.
 If upgrading from the original shared-network preview, remove `PREVIEW_CADDY_IP`.
 Keep `PREVIEW_PROXY_NETWORK` to continue using the shared network, or unset it
 and switch Caddy to `127.0.0.1:18084`.
@@ -89,23 +90,14 @@ ID of an old server-side sign-in registration. Set
 `PREVIEW_BRANCH_ADMIN_OBJECT_ID` even if an earlier image used an Entra app
 role; role assignment alone does not grant access.
 
-On a fresh preview, setup generates a password-protected RSA PFX and a
-random password under `~/.config/home-energy/docker-preview/protection/`.
-Compose mounts this directory read-only. Setup reuses the files on reruns.
-With standard rootful Docker, setup uses `sudo` only to give the container's
-group (GID 1654) read access to the generated files.
-
-For an existing deployment, keep the existing data volume and original
-`protection.pfx` and `protection-password` pair in the `protection/` directory.
-Setup will not generate a new pair for an existing Docker-managed volume.
-For Docker with UID or GID remapping, provision the files in that same
-directory with the appropriate mapped IDs.
+For an existing deployment, keep the existing data volume. The new Compose
+file no longer mounts the `protection/` directory. Keep the original files
+with any pre-upgrade backup you intend to use for rollback.
 
 Run setup as the Docker operator, not with `sudo`. Enable lingering for that
 account so the timer can run after logout and at boot:
 
 ```bash
-sudo -v
 bash Docker/setup.sh
 sudo loginctl enable-linger "$USER"
 systemctl --user status home-energy-preview.timer
@@ -130,9 +122,7 @@ or digest to avoid switching branches. A failed pull leaves the existing
 container unchanged. A pulled image that fails startup or its health
 check is reported in the journal; there is no automatic rollback.
 
-SQLite and Data Protection keys persist in the
-`home-energy-preview_preview-data` volume. Keep the protection PFX and
-password when recreating the container. Follow the
+SQLite persists in the `home-energy-preview_preview-data` volume. Follow the
 [backup and restore procedure](../README.md#backup-restore-and-upgrades)
 before upgrading or rolling back. Disable the timer first if restoring a
 backup or taking an offline copy.

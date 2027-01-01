@@ -6,14 +6,7 @@ internal static class IntegrationEndpoints
 {
     internal static void MapIntegrationEndpoints(this WebApplication app)
     {
-        var admin = app.MapGroup("/api/admin").RequireAuthorization(HomeEnergyAuth.AdminPolicy);
-        admin.MapGet("/settings", async (IHomeEnergyStore store, CancellationToken ct) =>
-            TypedResults.Ok(await store.GetSettingsAsync(ct)))
-            .WithSummary("Read the time zone and whether a provider secret is configured.");
-        admin.MapPut("/settings", UpdateSettingsAsync)
-            .WithSummary("Update the time zone and optionally replace or clear the provider secret.");
-
-        var keys = admin.MapGroup("/integration-keys");
+        var keys = app.MapGroup("/api/admin/integration-keys").RequireAuthorization(HomeEnergyAuth.AdminPolicy);
         keys.MapGet("", async (IHomeEnergyStore store, CancellationToken ct) =>
             TypedResults.Ok(await store.ListKeysAsync(ct)))
             .WithSummary("List integration key metadata, including revoked keys.");
@@ -31,24 +24,6 @@ internal static class IntegrationEndpoints
         app.MapGet("/api/integration/status", () => TypedResults.Ok(new IntegrationStatusResponse("ok")))
             .RequireAuthorization(HomeEnergyAuth.KeyPolicy)
             .WithSummary("Verify integration access over HTTPS without reading energy data.");
-    }
-
-    private static async Task<Results<Ok<SettingsResponse>, ValidationProblem>> UpdateSettingsAsync(
-        UpdateSettingsRequest request, IHomeEnergyStore store, CancellationToken cancellationToken)
-    {
-        var zone = request.TimeZone?.Trim();
-        if (string.IsNullOrEmpty(zone) || zone.Length > 128 ||
-            (zone != "UTC" && (!TimeZoneInfo.TryFindSystemTimeZoneById(zone, out var timeZone) || !timeZone.HasIanaId)))
-        {
-            return TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["timeZone"] = ["Enter UTC or a valid IANA time zone."] });
-        }
-
-        if (request.ProviderSecret is { Length: > 4096 })
-        {
-            return TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["providerSecret"] = ["Use at most 4096 characters."] });
-        }
-
-        return TypedResults.Ok(await store.UpdateSettingsAsync(zone, request.ProviderSecret, cancellationToken));
     }
 
     private static async Task<Results<Created<CreatedIntegrationKeyResponse>, ValidationProblem>> CreateKeyAsync(
@@ -73,12 +48,6 @@ internal sealed record IntegrationKeyResponse(Guid Id, string Name, string Prefi
 
 /// <summary>Contains metadata and the full key, available only in the creation response.</summary>
 internal sealed record CreatedIntegrationKeyResponse(IntegrationKeyResponse Metadata, string Key);
-
-/// <summary>Updates the time zone; null retains the existing secret and an empty string clears it.</summary>
-internal sealed record UpdateSettingsRequest(string? TimeZone, string? ProviderSecret);
-
-/// <summary>Contains the time zone and a flag indicating whether a secret is configured.</summary>
-internal sealed record SettingsResponse(string TimeZone, bool ProviderSecretConfigured);
 
 /// <summary>Confirms that an integration presented a valid key over HTTPS.</summary>
 internal sealed record IntegrationStatusResponse(string Status);

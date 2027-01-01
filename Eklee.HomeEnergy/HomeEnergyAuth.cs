@@ -1,6 +1,5 @@
 namespace Eklee.HomeEnergy;
 
-using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
@@ -12,33 +11,7 @@ internal static class HomeEnergyAuth
     internal const string KeyScheme = "IntegrationKey";
     internal const string DelegatedScope = "access_as_user";
 
-    internal static X509Certificate2? LoadProtectionCertificate(IConfiguration configuration)
-    {
-        var path = configuration["Storage:ProtectionCertificatePath"];
-        var passwordFile = configuration["Storage:ProtectionCertificatePasswordFile"];
-        if (path is null && passwordFile is null)
-        {
-            return null;
-        }
-
-        if (string.IsNullOrWhiteSpace(path) || string.IsNullOrWhiteSpace(passwordFile))
-        {
-            throw new InvalidOperationException("Set both storage protection certificate settings.");
-        }
-
-        var certificate = X509CertificateLoader.LoadPkcs12FromFile(
-            path, File.ReadAllText(passwordFile).TrimEnd('\r', '\n'), X509KeyStorageFlags.EphemeralKeySet);
-        using var privateKey = certificate.GetRSAPrivateKey();
-        if (privateKey is null)
-        {
-            certificate.Dispose();
-            throw new InvalidOperationException("The storage protection certificate must include its RSA private key.");
-        }
-
-        return certificate;
-    }
-
-    internal static BrowserAuthConfig? AddHomeEnergyAuth(this IServiceCollection services, IConfiguration configuration, bool hasProtection)
+    internal static BrowserAuthConfig? AddHomeEnergyAuth(this IServiceCollection services, IConfiguration configuration)
     {
         var tenant = configuration["Entra:TenantId"];
         var client = configuration["Entra:ClientId"];
@@ -48,13 +21,13 @@ internal static class HomeEnergyAuth
         Guid? allowedUser = null;
         if (tenant is not null || client is not null || api is not null || admin is not null)
         {
-            if (!hasProtection || !Guid.TryParse(tenant, out var tenantId) || tenantId == Guid.Empty
+            if (!Guid.TryParse(tenant, out var tenantId) || tenantId == Guid.Empty
                 || !Guid.TryParse(client, out var clientId) || clientId == Guid.Empty
                 || !Guid.TryParse(api, out var apiId) || apiId == Guid.Empty || apiId == clientId
                 || !Guid.TryParse(admin, out var adminId) || adminId == Guid.Empty)
             {
                 throw new InvalidOperationException(
-                    "Entra sign-in requires a tenant ID, distinct SPA and API application IDs, an allowed user object ID, and a storage protection certificate.");
+                    "Entra sign-in requires a tenant ID, distinct SPA and API application IDs, and an allowed user object ID.");
             }
 
             browser = new(tenantId, clientId, apiId, $"api://{apiId:D}/{DelegatedScope}");

@@ -3,14 +3,11 @@ namespace Eklee.HomeEnergy;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Data.Sqlite;
 
 internal interface IHomeEnergyStore
 {
     Task InitializeAsync(CancellationToken cancellationToken);
-    Task<SettingsResponse> GetSettingsAsync(CancellationToken cancellationToken);
-    Task<SettingsResponse> UpdateSettingsAsync(string timeZone, string? providerSecret, CancellationToken cancellationToken);
     Task<IReadOnlyList<IntegrationKeyResponse>> ListKeysAsync(CancellationToken cancellationToken);
     Task<IntegrationKeyResponse?> GetKeyAsync(Guid id, CancellationToken cancellationToken);
     Task<CreatedIntegrationKeyResponse> CreateKeyAsync(string name, CancellationToken cancellationToken);
@@ -18,12 +15,11 @@ internal interface IHomeEnergyStore
     Task<bool> IsActiveKeyAsync(string key, CancellationToken cancellationToken);
 }
 
-internal sealed class HomeEnergyStore(string databasePath, IDataProtectionProvider protection) : IHomeEnergyStore
+internal sealed class HomeEnergyStore(string databasePath) : IHomeEnergyStore
 {
     internal const int KeyLength = 64;
 
     private readonly string _connectionString = new SqliteConnectionStringBuilder { DataSource = databasePath }.ToString();
-    private readonly IDataProtector _protector = protection.CreateProtector("HomeEnergy.Settings.ProviderSecret.v1");
 
     /// <inheritdoc/>
     public async Task InitializeAsync(CancellationToken cancellationToken)
@@ -39,12 +35,6 @@ internal sealed class HomeEnergyStore(string databasePath, IDataProtectionProvid
         {
             case 0:
                 command.CommandText = """
-                    CREATE TABLE settings (
-                        id INTEGER PRIMARY KEY CHECK (id = 1),
-                        time_zone TEXT NOT NULL,
-                        protected_provider_secret TEXT
-                    );
-                    INSERT INTO settings (id, time_zone) VALUES (1, 'UTC');
                     CREATE TABLE integration_keys (
                         id TEXT NOT NULL PRIMARY KEY,
                         name TEXT NOT NULL,
@@ -53,50 +43,25 @@ internal sealed class HomeEnergyStore(string databasePath, IDataProtectionProvid
                         revoked INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0, 1)),
                         digest BLOB NOT NULL UNIQUE
                     );
-                    PRAGMA user_version = 1;
+                    PRAGMA user_version = 2;
                     """;
                 await command.ExecuteNonQueryAsync(cancellationToken);
                 break;
             case 1:
+                command.CommandText = """
+                    PRAGMA secure_delete = ON;
+                    DROP TABLE settings;
+                    PRAGMA user_version = 2;
+                    """;
+                await command.ExecuteNonQueryAsync(cancellationToken);
+                break;
+            case 2:
                 break;
             default:
                 throw new InvalidOperationException($"Unsupported Home Energy schema version: {version}.");
         }
 
-        command.CommandText = "SELECT protected_provider_secret FROM settings WHERE id = 1;";
-        if (await command.ExecuteScalarAsync(cancellationToken) is string protectedSecret)
-        {
-            // Fail at startup if a restored database is missing its original protection keys.
-            _protector.Unprotect(protectedSecret);
-        }
-
         await transaction.CommitAsync(cancellationToken);
-    }
-
-    /// <inheritdoc/>
-    public async Task<SettingsResponse> GetSettingsAsync(CancellationToken cancellationToken)
-    {
-        await using var connection = await OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT time_zone, protected_provider_secret IS NOT NULL FROM settings WHERE id = 1;";
-        return await ReadSettingsAsync(command, cancellationToken);
-    }
-
-    /// <inheritdoc/>
-    public async Task<SettingsResponse> UpdateSettingsAsync(string timeZone, string? providerSecret, CancellationToken cancellationToken)
-    {
-        await using var connection = await OpenAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = """
-            UPDATE settings SET time_zone = $timeZone,
-                protected_provider_secret = CASE WHEN $replaceSecret THEN $secret ELSE protected_provider_secret END
-            WHERE id = 1
-            RETURNING time_zone, protected_provider_secret IS NOT NULL;
-            """;
-        command.Parameters.AddWithValue("$timeZone", timeZone);
-        command.Parameters.AddWithValue("$replaceSecret", providerSecret is not null);
-        command.Parameters.AddWithValue("$secret", string.IsNullOrEmpty(providerSecret) ? DBNull.Value : _protector.Protect(providerSecret));
-        return await ReadSettingsAsync(command, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -179,17 +144,6 @@ internal sealed class HomeEnergyStore(string databasePath, IDataProtectionProvid
             await connection.DisposeAsync();
             throw;
         }
-    }
-
-    private static async Task<SettingsResponse> ReadSettingsAsync(SqliteCommand command, CancellationToken cancellationToken)
-    {
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
-        {
-            throw new InvalidOperationException("The Home Energy settings row is missing.");
-        }
-
-        return new SettingsResponse(reader.GetString(0), reader.GetBoolean(1));
     }
 
     private static IntegrationKeyResponse ReadKey(SqliteDataReader reader) =>

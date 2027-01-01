@@ -13,16 +13,8 @@ services:
       Entra__ClientId: ${PREVIEW_BRANCH_SPA_CLIENT_ID:?Set PREVIEW_BRANCH_SPA_CLIENT_ID in entra.env}
       Entra__ApiClientId: ${PREVIEW_BRANCH_API_CLIENT_ID:?Set PREVIEW_BRANCH_API_CLIENT_ID in entra.env}
       Entra__AllowedUserObjectId: ${PREVIEW_BRANCH_ADMIN_OBJECT_ID:?Set PREVIEW_BRANCH_ADMIN_OBJECT_ID in entra.env}
-      Storage__ProtectionCertificatePath: /run/home-energy/protection.pfx
-      Storage__ProtectionCertificatePasswordFile: /run/home-energy/protection-password
     volumes:
       - ${PREVIEW_BRANCH_DATA_DIR:-preview-data}:/data
-      - type: bind
-        source: ./protection
-        target: /run/home-energy
-        read_only: true
-        bind:
-          create_host_path: false
     healthcheck:
       test:
         - CMD-SHELL

@@ -4,8 +4,7 @@ description: Run, validate, and recover the standalone Home Energy service.
 ---
 
 Home Energy serves a React connectivity page and API from one ASP.NET Core
-process. It starts with an empty SQLite database, a UTC time zone, and no
-integration keys or provider secret. It does not collect energy readings,
+process. It starts with no integration keys. It does not collect energy readings,
 poll thermostats, or calculate bills. HomeApp remains responsible for existing
 readings. `GET /api/health` remains anonymous and returns `{"status":"ok"}`.
 
@@ -74,12 +73,9 @@ tenant requires it.
    object ID. No Entra app role is required for administration.
    **Sign out** clears Home Energy's browser session, not the Microsoft session.
 2. For a direct HTTPS deployment, provide a TLS certificate and private key
-   for Kestrel. Home Energy uses a separate password-protected RSA PFX and
-   its password file to encrypt the ASP.NET Core Data Protection keys. The
-   Ubuntu preview setup generates these files on first install. For a manual
-   deployment, provide them and mount them read-only with access limited to
-   the container user and deployment operators. Keep secrets out of client
-   builds, command lines, and logs.
+   for Kestrel. Mount them read-only with access limited to the container
+   user and deployment operators. Keep secrets out of client builds,
+   command lines, and logs.
 3. Use a persistent volume for `/data`. An existing volume or bind mount
    must be writable by the non-root container user `app` (UID 1654).
    Run one service instance per data directory. Set `AllowedHosts` to the
@@ -99,8 +95,6 @@ docker run -d --name home-energy -p 8443:8443 \
   -e Kestrel__Certificates__Default__KeyPath=/run/home-energy/tls-key.pem \
   -e Entra__TenantId -e Entra__ClientId -e Entra__ApiClientId \
   -e Entra__AllowedUserObjectId \
-  -e Storage__ProtectionCertificatePath=/run/home-energy/protection.pfx \
-  -e Storage__ProtectionCertificatePasswordFile=/run/home-energy/protection-password \
   home-energy:local
 ```
 
@@ -113,7 +107,7 @@ setting on an externally reachable HTTP listener. With no Entra settings, the ap
 connectivity page and health endpoint, but sign-in and administration are disabled.
 When upgrading from server-side sign-in, configure the new SPA and API
 registrations, remove `Entra__ClientSecretFile` from the deployment, and
-sign in again. Keep the existing volume and Data Protection certificate and password.
+sign in again. Keep the existing volume.
 
 ## Settings and integration keys
 
@@ -123,12 +117,9 @@ connectivity; it does not display energy readings. Only the verified
 administrator sees **Settings** in the main navigation.
 
 An administrator signs in and opens **Settings > Integrations**
-(`/settings/integrations`) to set the IANA time zone, manage a write-only
-provider secret, or generate named keys. Existing `/?settings=integrations`
+(`/settings/integrations`) to generate or revoke named integration keys. Existing `/?settings=integrations`
 bookmarks redirect to the new page.
-The time zone is used for displaying key creation times. No provider consumes
-the stored secret in this release. The service encrypts it before writing it
-to SQLite; the API returns only whether a secret is configured.
+Key creation times are displayed in the browser's local time zone.
 
 Copy a new key before dismissing its confirmation. The creation response is
 not cacheable. SQLite stores only a verification digest and metadata: ID,
@@ -149,25 +140,26 @@ See [HomeEnergy.http](./Eklee.HomeEnergy/HomeEnergy.http) for request examples.
 ## Backup, restore, and upgrades
 
 1. Stop the container and make an offline copy of the entire `/data` volume,
-   including `home-energy.db`, any SQLite sidecars, and the `keys/` directory.
+   including `home-energy.db` and any SQLite sidecars.
    Do not copy just the database while the service is running.
-2. Protect the backup and retain the original protection PFX and its password
-   in separate secure storage. You need them to decrypt the saved Data
-   Protection key ring. Preserve your deployment configuration and secret
+2. Protect the backup. Preserve your deployment configuration and secret
    files separately.
 3. Restore the complete backup into a clean volume with the original
-   ownership and permissions. Start the compatible image with the original
-   protection certificate. Check health, the saved time zone and secret
-   status, and key access. A restore reverts revocations to the snapshot date;
+   ownership and permissions. Start the compatible image and check health
+   and key access. A restore reverts revocations to the snapshot date;
    keep the restored service off the integration network until you verify or
    rotate keys that may have been revoked since the backup.
 
-Keep the same volume and certificate when replacing the container. Take an
+Keep the same volume when replacing the container. Take an
 offline backup before changing the image version. The service applies SQLite
 schema changes in a transaction on startup and refuses unsupported newer
-schemas. Without a readable key ring, it refuses to start if a protected
-provider secret exists. For a rollback across schema versions, restore the
-pre-upgrade backup and use the matching image version.
+schemas. The upgrade from schema version 1 deletes the deployment time zone
+and provider secret from the active database without changing integration keys.
+The retired `/api/admin/settings` endpoint and the `Storage__ProtectionCertificate*`
+settings are no longer used. For a rollback across schema versions, restore
+the pre-upgrade backup and use the matching image version. Keep the original
+protection PFX and password separately if you intend to roll back to an image
+that requires them.
 
 ## Validation
 

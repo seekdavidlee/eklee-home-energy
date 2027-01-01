@@ -43,11 +43,7 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         var names = new SubjectAlternativeNameBuilder();
         names.AddIpAddress(IPAddress.Loopback);
         request.CertificateExtensions.Add(names.Build());
-        using var generated = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
-        var path = Path.Combine(_root.FullName, "protection.pfx");
-        File.WriteAllBytes(path, generated.Export(X509ContentType.Pfx, "test-password"));
-        _certificate = X509CertificateLoader.LoadPkcs12FromFile(path, "test-password");
-        File.WriteAllText(Path.Combine(_root.FullName, "password"), "test-password");
+        _certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
     }
 
     /// <inheritdoc/>
@@ -105,7 +101,7 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
 
     /// <summary>Checks delegated authorization independently of client navigation.</summary>
     [Fact]
-    public async Task GivenNonAdminOrMissingAccessToken_WhenManagingSettings_RequestsAreDenied()
+    public async Task GivenNonAdminOrMissingAccessToken_WhenManagingKeys_RequestsAreDenied()
     {
         await using var app = Start(Path.Combine(_root.FullName, "data"));
         using var user = CreateClient(app, isAdmin: false);
@@ -124,17 +120,28 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         Assert.Equal(HttpStatusCode.Unauthorized, (await signedOut.GetAsync("/api/auth/session")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await user.GetAsync("/api/auth/session")).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await admin.GetAsync("/api/auth/session")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await user.GetAsync(SettingsPath)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await user.PutAsJsonAsync(SettingsPath, new { timeZone = "UTC" })).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await user.GetAsync(KeysPath)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await user.PostAsJsonAsync(KeysPath, new { name = "Denied" })).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await user.DeleteAsync($"{KeysPath}/{Guid.NewGuid()}")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await signedOut.PostAsJsonAsync(KeysPath, new { name = "No access token" })).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PutAsJsonAsync(SettingsPath, new { timeZone = "Mars/Olympus" })).StatusCode);
         using var openApi = await publicClient.GetAsync("/openapi/v1.json");
         var paths = (await ReadJsonAsync(openApi)).GetProperty("paths");
         Assert.True(paths.TryGetProperty(StatusPath, out _));
         Assert.True(paths.TryGetProperty(KeysPath, out _));
+    }
+
+    /// <summary>Verifies the retired deployment settings are no longer exposed.</summary>
+    [Fact]
+    public async Task GivenAdmin_WhenCallingRetiredSettingsEndpoints_TheyAreNotFound()
+    {
+        await using var app = Start(Path.Combine(_root.FullName, "data"));
+        using var admin = CreateClient(app, isAdmin: true);
+        using var get = await admin.GetAsync(SettingsPath);
+        using var put = await admin.PutAsJsonAsync(SettingsPath, new { timeZone = "UTC" });
+        Assert.Equal(HttpStatusCode.NotFound, get.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, put.StatusCode);
+        using var openApi = await admin.GetAsync("/openapi/v1.json");
+        Assert.False((await ReadJsonAsync(openApi)).GetProperty("paths").TryGetProperty(SettingsPath, out _));
     }
 
     /// <summary>Rejects signed tokens that belong to another client, tenant, audience, or grant.</summary>
@@ -144,13 +151,13 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
     [InlineData("aud", "44444444-4444-4444-4444-444444444444")]
     [InlineData("scp", null)]
     [InlineData("scp", "other_scope")]
-    public async Task GivenIneligibleAdminToken_WhenManagingSettings_TheApiRejectsIt(string claim, string? value)
+    public async Task GivenIneligibleAdminToken_WhenListingKeys_TheApiRejectsIt(string claim, string? value)
     {
         await using var app = Start(Path.Combine(_root.FullName, "data"));
         using var client = CreateClient(app);
         client.DefaultRequestHeaders.Authorization = new("Bearer", CreateTestToken(
             Guid.Parse(AdminObjectId), claim, value));
-        using var response = await client.GetAsync(SettingsPath);
+        using var response = await client.GetAsync(KeysPath);
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 
@@ -158,12 +165,12 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
     [Theory]
     [InlineData("44444444-4444-4444-4444-444444444444")]
     [InlineData(null)]
-    public async Task GivenTokenWithExpectedSubjectButWrongObjectId_WhenManagingSettings_AccessIsForbidden(string? objectId)
+    public async Task GivenTokenWithExpectedSubjectButWrongObjectId_WhenListingKeys_AccessIsForbidden(string? objectId)
     {
         await using var app = Start(Path.Combine(_root.FullName, "data"));
         using var client = CreateClient(app);
         client.DefaultRequestHeaders.Authorization = new("Bearer", CreateTestToken(Guid.Parse(AdminObjectId), "oid", objectId));
-        using var response = await client.GetAsync(SettingsPath);
+        using var response = await client.GetAsync(KeysPath);
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
 
@@ -195,27 +202,20 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
     }
 
     /// <summary>Reopens a restored copy rather than reusing the original data directory.</summary>
-    [Fact]
-    public async Task GivenAnOfflineBackup_WhenRestored_SettingsAndKeyDataSurvive()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GivenAnOfflineBackup_WhenRestored_KeysSurviveAndLegacySettingsAreRemoved(bool legacySchema)
     {
         var data = Path.Combine(_root.FullName, "data");
         var backup = Path.Combine(_root.FullName, "backup");
         var restored = Path.Combine(_root.FullName, "restored");
-        const string providerSecret = "a-provider-secret-for-this-test";
         string key;
         await using (var app = Start(data))
         {
             using var admin = CreateClient(app, isAdmin: true);
-            using var initial = await admin.GetAsync(SettingsPath);
-            var defaults = await ReadJsonAsync(initial);
-            Assert.Equal("UTC", defaults.GetProperty("timeZone").GetString());
-            Assert.False(defaults.GetProperty("providerSecretConfigured").GetBoolean());
             using var emptyList = await admin.GetAsync(KeysPath);
             Assert.Empty((await ReadJsonAsync(emptyList)).EnumerateArray());
-
-            using var save = await admin.PutAsJsonAsync(SettingsPath, new { timeZone = "America/Chicago", providerSecret });
-            Assert.Equal(HttpStatusCode.OK, save.StatusCode);
-            Assert.DoesNotContain(providerSecret, await save.Content.ReadAsStringAsync(), StringComparison.Ordinal);
             using var create = await admin.PostAsJsonAsync(KeysPath, new { name = "Survives restore" });
             key = (await ReadJsonAsync(create)).GetProperty("key").GetString()!;
         }
@@ -223,27 +223,42 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         SqliteConnection.ClearAllPools();
         CopyDirectory(data, backup);
         CopyDirectory(backup, restored);
-        Assert.DoesNotContain(providerSecret,
-            System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(restored, "home-energy.db"))), StringComparison.Ordinal);
-        var keyFiles = Directory.GetFiles(Path.Combine(restored, "keys"), "*.xml");
-        Assert.NotEmpty(keyFiles);
-        Assert.All(keyFiles,
-            file => Assert.Contains("encryptedSecret", File.ReadAllText(file), StringComparison.Ordinal));
+        var database = Path.Combine(restored, "home-energy.db");
+        var connectionString = new SqliteConnectionStringBuilder { DataSource = database }.ToString();
+        if (legacySchema)
+        {
+            await using var connection = new SqliteConnection(connectionString);
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                CREATE TABLE settings (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    time_zone TEXT NOT NULL,
+                    protected_provider_secret TEXT
+                );
+                INSERT INTO settings VALUES (1, 'America/Chicago', 'unreadable-old-ciphertext');
+                PRAGMA user_version = 1;
+                """;
+            await command.ExecuteNonQueryAsync();
+        }
 
         await using (var app = Start(restored))
         {
             using var admin = CreateClient(app, isAdmin: true);
             using var anonymous = CreateClient(app);
-            using var response = await admin.GetAsync(SettingsPath);
-            var settings = await ReadJsonAsync(response);
-            Assert.Equal("America/Chicago", settings.GetProperty("timeZone").GetString());
-            Assert.True(settings.GetProperty("providerSecretConfigured").GetBoolean());
+            using var list = await admin.GetAsync(KeysPath);
+            var metadata = Assert.Single((await ReadJsonAsync(list)).EnumerateArray());
+            Assert.Equal("Survives restore", metadata.GetProperty("name").GetString());
             Assert.Equal(HttpStatusCode.OK, await SendKeyAsync(anonymous, key, StatusPath));
-            using var retain = await admin.PutAsJsonAsync(SettingsPath, new { timeZone = "UTC" });
-            Assert.True((await ReadJsonAsync(retain)).GetProperty("providerSecretConfigured").GetBoolean());
-            using var clear = await admin.PutAsJsonAsync(SettingsPath, new { timeZone = "America/Chicago", providerSecret = "" });
-            Assert.False((await ReadJsonAsync(clear)).GetProperty("providerSecretConfigured").GetBoolean());
         }
+
+        await using var upgraded = new SqliteConnection(connectionString);
+        await upgraded.OpenAsync();
+        await using var query = upgraded.CreateCommand();
+        query.CommandText = "SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'settings';";
+        Assert.Null(await query.ExecuteScalarAsync());
+        query.CommandText = "PRAGMA user_version;";
+        Assert.Equal(2L, await query.ExecuteScalarAsync());
     }
 
     private WebApplicationFactory<Program> Start(string storagePath, string? webRoot = null, bool privateHttpUpstream = false)
@@ -251,8 +266,6 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         var settings = new Dictionary<string, string?>
         {
             ["Storage:Directory"] = storagePath,
-            ["Storage:ProtectionCertificatePath"] = Path.Combine(_root.FullName, "protection.pfx"),
-            ["Storage:ProtectionCertificatePasswordFile"] = Path.Combine(_root.FullName, "password"),
             ["Entra:TenantId"] = Tenant,
             ["Entra:ClientId"] = Spa,
             ["Entra:ApiClientId"] = Audience,
