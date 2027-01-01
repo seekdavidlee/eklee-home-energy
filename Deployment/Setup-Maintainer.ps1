@@ -258,10 +258,12 @@ function Initialize-HomeEnergyApplication {
 
     $apiUpdate = @{}
     if (-not $identifiers.Count) { $apiUpdate.identifierUris = @($identifier) }
-    $apiSettings = if ($api.api -is [System.Collections.IDictionary]) { $api.api } else { @{} }
-    if (-not $scopes.Count) { $apiSettings.oauth2PermissionScopes = @($scope) }
-    if ($apiSettings.requestedAccessTokenVersion -ne 2) { $apiSettings.requestedAccessTokenVersion = 2 }
-    if (-not $scopes.Count -or $api.api.requestedAccessTokenVersion -ne 2) { $apiUpdate.api = $apiSettings }
+    if (-not $scopes.Count -or $api.api.requestedAccessTokenVersion -ne 2) {
+        $apiSettings = if ($api.api -is [System.Collections.IDictionary]) { $api.api } else { @{} }
+        if (-not $scopes.Count) { $apiSettings.oauth2PermissionScopes = @($scope) }
+        $apiSettings.requestedAccessTokenVersion = 2
+        $apiUpdate.api = $apiSettings
+    }
 
     $spaUpdate = @{}
     if ($Origin -and $Origin -cnotin $redirectUris) {

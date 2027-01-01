@@ -303,6 +303,15 @@ if ($MyInvocation.InvocationName -ne '.') {
         $spaApplication.requiredResourceAccess[0].resourceAccess[0].id -ceq $scope.id -and
         ($spaApplication.spa.redirectUris -join ',') -ceq 'https://energy.example.com:8443/') 'Setup without an origin must restore the permission without changing the redirect URI.'
 
+    foreach ($tokenVersion in @(1, $null)) {
+        $apiApplication.api.requestedAccessTokenVersion = $tokenVersion
+        $applicationWrites = $applicationFixture.writes
+        Initialize-HomeEnergyApplication -Tenant $tenant
+        Assert-Setup ($applicationFixture.writes -eq ($applicationWrites + 1) -and
+            $apiApplication.api.requestedAccessTokenVersion -eq 2 -and
+            $apiApplication.api.oauth2PermissionScopes[0].id -ceq $scope.id) 'Setup must patch the API token version without replacing its existing delegated scope.'
+    }
+
     $applicationWrites = $applicationFixture.writes
     Initialize-HomeEnergyApplication -Tenant $tenant -Origin 'https://energy.example.com:8443/'
     Assert-Setup ($applicationFixture.writes -eq $applicationWrites) 'A successful application setup rerun must not write anything.'
