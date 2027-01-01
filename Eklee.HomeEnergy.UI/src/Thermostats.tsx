@@ -1,7 +1,6 @@
 import { Alert, Button, CircularProgress, Paper, Stack, TextField, Typography } from '@mui/material';
 import { useEffect, useState } from 'react';
 import type { AdminFetch } from './auth';
-import { ThermostatReading, type ThermostatReadingValue } from './ThermostatReading';
 
 type Device = { id: number; name: string };
 type WeatherLocation = { city: string; state: string; latitude: number; longitude: number };
@@ -12,12 +11,6 @@ type Status = {
   longitude: number | null;
   error: string | null;
   weatherError: string | null;
-  devices: (Device & {
-    observed: string | null;
-    stale: boolean;
-    reading: ThermostatReadingValue | null;
-    outdoorCelsius: number | null;
-  })[];
 };
 
 const endpoint = '/api/admin/thermostats';
@@ -181,15 +174,6 @@ export function Thermostats({ adminFetch }: { adminFetch: AdminFetch }) {
           </Stack>
         </Stack>
       </Paper>
-      <Typography variant="h3">Latest stored readings</Typography>
-      {status.devices.length === 0 && <Typography>No thermostat devices have been recorded.</Typography>}
-      {status.devices.map(device => <Paper key={device.id} variant="outlined" sx={{ p: 2 }}>
-        <Typography variant="h4">{device.name}</Typography>
-        {device.reading && device.observed
-          ? <ThermostatReading reading={device.reading} observed={device.observed}
-            outdoorCelsius={device.outdoorCelsius} stale={device.stale} />
-          : <Typography>No valid reading has been recorded.</Typography>}
-      </Paper>)}
     </>}
   </Stack>;
 }

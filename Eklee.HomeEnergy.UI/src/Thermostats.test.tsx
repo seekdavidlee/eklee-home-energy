@@ -32,9 +32,8 @@ test.each([true, false])('shows collection status after discovery (thermostats f
   } else {
     expect(screen.queryByRole('button', { name: 'Stop collection' })).toBeNull();
   }
-  expect(screen.getByText(/\(stale\)/)).toBeTruthy();
-  expect(screen.getByText(/activity: Unknown/)).toBeTruthy();
-  expect(screen.queryByText(/activity: Idle/)).toBeNull();
+  expect(screen.queryByRole('heading', { name: 'Latest stored readings' })).toBeNull();
+  expect(screen.queryByText('Downstairs')).toBeNull();
   expect(adminFetch.mock.calls.map(([path]) => path)).toEqual([
     '/api/admin/thermostats', '/api/admin/thermostats/test', '/api/admin/thermostats',
   ]);

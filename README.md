@@ -166,8 +166,9 @@ setting was unset or `false`.
 The server polls TCC at startup if already enabled, then on a five-minute
 schedule without a browser. Stopping collection prevents in-flight readings
 from being saved. Weather location changes take effect by the next scheduled
-poll. Use **Refresh status** to see the latest saved readings and provider, weather, or storage
-errors. Past readings are marked stale after a failed or incomplete poll, when
+poll. Use **Refresh status** in settings to check collection status and
+provider, weather, or storage errors. View saved readings on the dashboard.
+Past readings are marked stale after a failed or incomplete poll, when
 collection is disabled or awaiting a successful poll, or when they are more
 than five minutes and 30 seconds old. Missing readings are not recorded as zero
 or idle. Missing humidity, mode, activity, and outdoor temperature are unknown.
