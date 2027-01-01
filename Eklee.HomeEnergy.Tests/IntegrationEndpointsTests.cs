@@ -202,10 +202,8 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
     }
 
     /// <summary>Reopens a restored copy rather than reusing the original data directory.</summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task GivenAnOfflineBackup_WhenRestored_KeysSurviveAndLegacySettingsAreRemoved(bool legacySchema)
+    [Fact]
+    public async Task GivenAnOfflineBackup_WhenRestored_KeysAndMigrationHistorySurvive()
     {
         var data = Path.Combine(_root.FullName, "data");
         var backup = Path.Combine(_root.FullName, "backup");
@@ -225,23 +223,6 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         CopyDirectory(backup, restored);
         var database = Path.Combine(restored, "home-energy.db");
         var connectionString = new SqliteConnectionStringBuilder { DataSource = database }.ToString();
-        if (legacySchema)
-        {
-            await using var connection = new SqliteConnection(connectionString);
-            await connection.OpenAsync();
-            await using var command = connection.CreateCommand();
-            command.CommandText = """
-                CREATE TABLE settings (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    time_zone TEXT NOT NULL,
-                    protected_provider_secret TEXT
-                );
-                INSERT INTO settings VALUES (1, 'America/Chicago', 'unreadable-old-ciphertext');
-                PRAGMA user_version = 1;
-                """;
-            await command.ExecuteNonQueryAsync();
-        }
-
         await using (var app = Start(restored))
         {
             using var admin = CreateClient(app, isAdmin: true);
@@ -252,13 +233,47 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
             Assert.Equal(HttpStatusCode.OK, await SendKeyAsync(anonymous, key, StatusPath));
         }
 
-        await using var upgraded = new SqliteConnection(connectionString);
-        await upgraded.OpenAsync();
-        await using var query = upgraded.CreateCommand();
+        await using var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync();
+        await using var query = connection.CreateCommand();
         query.CommandText = "SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'settings';";
         Assert.Null(await query.ExecuteScalarAsync());
-        query.CommandText = "PRAGMA user_version;";
-        Assert.Equal(2L, await query.ExecuteScalarAsync());
+        query.CommandText = "SELECT Version FROM SchemaMigrations ORDER BY Version;";
+        await using var history = await query.ExecuteReaderAsync();
+        Assert.True(await history.ReadAsync());
+        Assert.Equal("20270101184140", history.GetString(0));
+        Assert.False(await history.ReadAsync());
+    }
+
+    /// <summary>Verifies the initial migration can be rolled back and reapplied.</summary>
+    [Fact]
+    public async Task GivenInitialMigration_WhenRolledBack_StartupReappliesIt()
+    {
+        var data = Path.Combine(_root.FullName, "data");
+        await using (var app = Start(data))
+        {
+            using var admin = CreateClient(app, isAdmin: true);
+            using var create = await admin.PostAsJsonAsync(KeysPath, new { name = "Removed by rollback" });
+            Assert.Equal(HttpStatusCode.Created, create.StatusCode);
+        }
+
+        var connectionString = new SqliteConnectionStringBuilder { DataSource = Path.Combine(data, "home-energy.db") }.ToString();
+        await using (var connection = new SqliteConnection(connectionString))
+        {
+            await connection.OpenAsync();
+            await using var transaction = connection.BeginTransaction();
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = await File.ReadAllTextAsync(
+                Path.Combine(AppContext.BaseDirectory, "database", "20270101184140", "rollback.sql"));
+            await command.ExecuteNonQueryAsync();
+            await transaction.CommitAsync();
+        }
+
+        await using var restarted = Start(data);
+        using var client = CreateClient(restarted, isAdmin: true);
+        using var list = await client.GetAsync(KeysPath);
+        Assert.Empty((await ReadJsonAsync(list)).EnumerateArray());
     }
 
     private WebApplicationFactory<Program> Start(string storagePath, string? webRoot = null, bool privateHttpUpstream = false)

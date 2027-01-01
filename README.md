@@ -151,15 +151,16 @@ See [HomeEnergy.http](./Eklee.HomeEnergy/HomeEnergy.http) for request examples.
    rotate keys that may have been revoked since the backup.
 
 Keep the same volume when replacing the container. Take an
-offline backup before changing the image version. The service applies SQLite
-schema changes in a transaction on startup and refuses unsupported newer
-schemas. The upgrade from schema version 1 deletes the deployment time zone
-and provider secret from the active database without changing integration keys.
-The retired `/api/admin/settings` endpoint and the `Storage__ProtectionCertificate*`
-settings are no longer used. For a rollback across schema versions, restore
-the pre-upgrade backup and use the matching image version. Keep the original
-protection PFX and password separately if you intend to roll back to an image
-that requires them.
+offline backup before changing the image version. Add SQLite schema changes as
+new UTC `yyyyMMddHHmmss` directories containing `push.sql` and `rollback.sql` under
+[`Eklee.HomeEnergy/database`](./Eklee.HomeEnergy/database). On startup the
+service applies pending scripts in order in one transaction, records them in
+`SchemaMigrations`, and refuses unrecognized migration history. The first
+deployment starts with a fresh data directory; pre-release SQLite databases
+are not upgraded. Rollback scripts are not applied automatically. The initial
+rollback drops the integration keys table and deletes all issued keys. To roll
+back a deployment without discarding data, restore the pre-upgrade backup
+and use the matching image version.
 
 ## Validation
 

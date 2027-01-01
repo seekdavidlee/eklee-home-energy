@@ -25,43 +25,7 @@ internal sealed class HomeEnergyStore(string databasePath) : IHomeEnergyStore
     public async Task InitializeAsync(CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
-        await using var transaction = connection.BeginTransaction();
-        await using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = "PRAGMA user_version;";
-        var version = (long)(await command.ExecuteScalarAsync(cancellationToken)
-            ?? throw new InvalidOperationException("SQLite did not return a schema version."));
-        switch (version)
-        {
-            case 0:
-                command.CommandText = """
-                    CREATE TABLE integration_keys (
-                        id TEXT NOT NULL PRIMARY KEY,
-                        name TEXT NOT NULL,
-                        prefix TEXT NOT NULL,
-                        created_at TEXT NOT NULL,
-                        revoked INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0, 1)),
-                        digest BLOB NOT NULL UNIQUE
-                    );
-                    PRAGMA user_version = 2;
-                    """;
-                await command.ExecuteNonQueryAsync(cancellationToken);
-                break;
-            case 1:
-                command.CommandText = """
-                    PRAGMA secure_delete = ON;
-                    DROP TABLE settings;
-                    PRAGMA user_version = 2;
-                    """;
-                await command.ExecuteNonQueryAsync(cancellationToken);
-                break;
-            case 2:
-                break;
-            default:
-                throw new InvalidOperationException($"Unsupported Home Energy schema version: {version}.");
-        }
-
-        await transaction.CommitAsync(cancellationToken);
+        await SchemaInitializer.InitializeAsync(connection, cancellationToken);
     }
 
     /// <inheritdoc/>

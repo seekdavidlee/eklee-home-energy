@@ -5,6 +5,10 @@ Eklee.HomeEnergy/**
 !Eklee.HomeEnergy/*.csproj
 !Eklee.HomeEnergy/*.cs
 !Eklee.HomeEnergy/appsettings.json
+!Eklee.HomeEnergy/database/
+!Eklee.HomeEnergy/database/*/
+!Eklee.HomeEnergy/database/*/push.sql
+!Eklee.HomeEnergy/database/*/rollback.sql
 !Eklee.HomeEnergy.UI/
 Eklee.HomeEnergy.UI/**
 !Eklee.HomeEnergy.UI/package*.json
