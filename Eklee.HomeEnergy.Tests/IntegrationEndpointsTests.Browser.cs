@@ -114,7 +114,7 @@ public sealed partial class IntegrationEndpointsTests
         await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Sign out" })).ToBeVisibleAsync();
         var navigation = page.GetByRole(AriaRole.Navigation, new() { Name = "Main navigation" });
         await navigation.GetByRole(AriaRole.Link, new() { Name = "Dashboard" }).ClickAsync();
-        await Expect(page.GetByText("API connected", new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(page.GetByText("No thermostat configured.", new() { Exact = true })).ToBeVisibleAsync();
         await navigation.GetByRole(AriaRole.Link, new() { Name = "Settings" }).ClickAsync();
         await Expect(page).ToHaveURLAsync($"{origin}/settings/integrations");
         await Expect(navigation.GetByRole(AriaRole.Link, new() { Name = "Settings" })).ToHaveAttributeAsync("aria-current", "page");

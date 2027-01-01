@@ -42,6 +42,13 @@ Authorization: Bearer {{adminAccessToken}}
 POST {{baseUrl}}/api/admin/thermostats/test
 Authorization: Bearer {{adminAccessToken}}
 
+### Recent thermostat readings (200 as admin; no readings while collection is disabled)
+GET {{baseUrl}}/api/admin/thermostats/recent-readings
+Authorization: Bearer {{adminAccessToken}}
+
+### Recent thermostat readings without sign-in (401)
+GET {{baseUrl}}/api/admin/thermostats/recent-readings
+
 ### Look up weather locations by US ZIP code (200; does not save or start polling)
 GET {{baseUrl}}/api/admin/thermostats/weather-locations?zip=02108
 Authorization: Bearer {{adminAccessToken}}

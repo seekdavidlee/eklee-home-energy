@@ -4,12 +4,25 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 
+/// <summary>Contains dashboard readings only when thermostat collection is enabled.</summary>
+internal sealed record ThermostatHistoryResponse(bool Enabled, IReadOnlyList<ThermostatHistoryDeviceResponse> Devices);
+
+/// <summary>Contains a detected thermostat and up to three samples, newest first.</summary>
+internal sealed record ThermostatHistoryDeviceResponse(long Id, string Name, IReadOnlyList<ThermostatSampleResponse> Readings);
+
+/// <summary>Contains a saved indoor reading and its optional outdoor temperature in Celsius.</summary>
+internal sealed record ThermostatSampleResponse(DateTimeOffset Observed, HvacReading Reading, double? OutdoorCelsius);
+
 internal static class ThermostatEndpoints
 {
     internal static void MapThermostatEndpoints(this WebApplication app)
     {
         var endpoints = app.MapGroup("/api/admin/thermostats").RequireAuthorization(HomeEnergyAuth.AdminPolicy);
         endpoints.MapGet("", GetAsync);
+        endpoints.MapGet("/recent-readings", async (IHomeEnergyStore store, CancellationToken ct) =>
+            TypedResults.Ok(await store.ReadThermostatHistoryAsync(ct)))
+            .WithSummary("Get recent thermostat readings")
+            .WithDescription("Returns up to three saved readings per thermostat, newest first, while collection is enabled.");
         endpoints.MapPut("/account", SaveAccountAsync).WithMetadata(new RequestSizeLimitAttribute(8192));
         endpoints.MapPut("/collection", SaveCollectionAsync).WithMetadata(new RequestSizeLimitAttribute(8192));
         endpoints.MapGet("/weather-locations", FindWeatherLocationsAsync)

@@ -271,6 +271,60 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         Assert.DoesNotContain("test-account", json.GetRawText());
     }
 
+    /// <summary>Verifies that only administrators see up to three readings per device while collection is enabled.</summary>
+    [Fact]
+    public async Task GivenThermostatHistory_WhenRequested_ReturnsOnlyThreeLatestSamplesPerDevice()
+    {
+        const string path = "/api/admin/thermostats/recent-readings";
+        var data = Path.Combine(_root.FullName, "thermostat-history");
+        await using var app = Start(data, privateHttpUpstream: true);
+        using var anonymous = CreateClient(app, https: false);
+        using var user = CreateClient(app, isAdmin: false, https: false);
+        using var admin = CreateClient(app, isAdmin: true, https: false);
+        using var unauthorized = await anonymous.GetAsync(path);
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthorized.StatusCode);
+        using var forbidden = await user.GetAsync(path);
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+
+        var connectionString = new SqliteConnectionStringBuilder { DataSource = Path.Combine(data, "home-energy.db") }.ToString();
+        await using var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE thermostat_settings SET enabled = 1 WHERE id = 1;
+            INSERT INTO hvac_devices (id, name) VALUES (1, 'Downstairs'), (2, 'Upstairs'), (3, 'Workshop');
+            INSERT INTO hvac_readings (device_id, observed, temperature, unit) VALUES
+                (1, 1000, 69, 'F'), (1, 4000, 72, 'F'), (1, 2000, 70, 'F'), (1, 3000, 71, 'F'),
+                (2, 1000, 20, 'C'), (2, 3000, 22, 'C'), (2, 2000, 21, 'C'), (2, 4000, 23, 'C');
+            """;
+        await command.ExecuteNonQueryAsync();
+
+        using var enabled = await admin.GetAsync(path);
+        Assert.True(enabled.Headers.CacheControl?.NoStore);
+        var result = await ReadJsonAsync(enabled);
+        Assert.True(result.GetProperty("enabled").GetBoolean());
+        Assert.Collection(result.GetProperty("devices").EnumerateArray(),
+            device => CheckDevice(device, "Downstairs", 72, 71, 70),
+            device => CheckDevice(device, "Upstairs", 23, 22, 21),
+            device => CheckDevice(device, "Workshop"));
+
+        using var stop = await admin.PutAsJsonAsync("/api/admin/thermostats/collection", new { enabled = false });
+        Assert.Equal(HttpStatusCode.NoContent, stop.StatusCode);
+        using var disabled = await admin.GetAsync(path);
+        var stopped = await ReadJsonAsync(disabled);
+        Assert.False(stopped.GetProperty("enabled").GetBoolean());
+        Assert.Empty(stopped.GetProperty("devices").EnumerateArray());
+
+        static void CheckDevice(JsonElement device, string name, params double[] temperatures)
+        {
+            Assert.Equal(name, device.GetProperty("name").GetString());
+            var readings = device.GetProperty("readings").EnumerateArray().ToArray();
+            Assert.Equal(temperatures, readings.Select(sample => sample.GetProperty("reading").GetProperty("temperature").GetDouble()));
+            Assert.Equal(new long[] { 4000, 3000, 2000 }.Take(temperatures.Length),
+                readings.Select(sample => sample.GetProperty("observed").GetDateTimeOffset().ToUnixTimeMilliseconds()));
+        }
+    }
+
     /// <summary>Verifies ZIP validation, exact US matches, and administrator-only lookup without saving.</summary>
     [Fact]
     public async Task GivenWeatherZipLookup_WhenRequested_ReturnsOnlyExactUsMatchesWithoutSaving()

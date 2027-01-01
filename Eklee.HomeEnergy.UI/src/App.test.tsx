@@ -40,3 +40,54 @@ test('an unconfigured instance still shows connectivity without offering sign-in
   expect(screen.queryByRole('button', { name: 'Sign in with Microsoft' })).toBeNull();
   expect(screen.queryByRole('navigation')).toBeNull();
 });
+
+test('the dashboard replaces connectivity with the saved readings for each thermostat', async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  const adminFetch = vi.fn((path: string) => Promise.resolve(path === '/api/auth/session'
+    ? new Response(null, { status: 204 })
+    : Response.json({
+      enabled: true,
+      devices: [
+        {
+          id: 1, name: 'Downstairs', readings: ['15', '10', '05'].map((minute, i) => ({
+            observed: `2027-01-01T12:${minute}:00Z`,
+            reading: { temperature: 73 - i, unit: 'F', humidity: null, mode: null, activity: null },
+            outdoorCelsius: null,
+          })),
+        },
+        { id: 2, name: 'Upstairs', readings: [] },
+      ],
+    })));
+  vi.mocked(loadBrowserAuth).mockResolvedValue({
+    signedIn: true, adminFetch, signIn: vi.fn(), signOut: vi.fn(),
+  });
+  render(<MemoryRouter><App /></MemoryRouter>);
+
+  await screen.findByRole('heading', { name: 'Downstairs' });
+  expect(screen.getByRole('heading', { name: 'Upstairs' })).toBeTruthy();
+  const readings = screen.getAllByRole('listitem');
+  expect(readings).toHaveLength(3);
+  readings.forEach((item, i) => expect(within(item).getByText(new RegExp(`^${73 - i} °F`))).toBeTruthy());
+  expect(screen.getByText('No valid reading has been recorded.')).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: 'Connectivity' })).toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
+  expect(adminFetch).toHaveBeenCalledWith('/api/admin/thermostats/recent-readings', { signal: expect.any(AbortSignal) });
+});
+
+test.each([
+  [200, 'No thermostat configured.'],
+  [500, 'Thermostat readings are unavailable. Reload to try again.'],
+])('the dashboard handles a readings response with HTTP %i', async (status, message) => {
+  vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(Response.json({ status: 'ok' }))));
+  const adminFetch = vi.fn((path: string) => Promise.resolve(path === '/api/auth/session'
+    ? new Response(null, { status: 204 })
+    : Response.json({ enabled: false, devices: [] }, { status })));
+  vi.mocked(loadBrowserAuth).mockResolvedValue({
+    signedIn: true, adminFetch, signIn: vi.fn(), signOut: vi.fn(),
+  });
+  render(<MemoryRouter><App /></MemoryRouter>);
+
+  await screen.findByText(message);
+  expect(screen.queryByText('API connected')).toBeNull();
+});

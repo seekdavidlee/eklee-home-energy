@@ -1,5 +1,5 @@
 import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
-import { Alert, AppBar, Box, Button, CircularProgress, Container, IconButton, List, ListItemButton, ListItemIcon, ListItemText, Paper, Stack, Toolbar, Tooltip, Typography } from '@mui/material';
+import { Alert, AppBar, Box, Button, CircularProgress, Container, IconButton, List, ListItemButton, ListItemIcon, ListItemText, Stack, Toolbar, Tooltip, Typography } from '@mui/material';
 import HomeOutlined from '@mui/icons-material/HomeOutlined';
 import Login from '@mui/icons-material/Login';
 import Logout from '@mui/icons-material/Logout';
@@ -9,6 +9,7 @@ import VpnKeyOutlined from '@mui/icons-material/VpnKeyOutlined';
 import { Navigate, NavLink, Outlet, Route, Routes, useLocation, useMatch } from 'react-router-dom';
 import { version } from '../package.json';
 import { loadBrowserAuth } from './auth';
+import { Dashboard } from './Dashboard';
 
 const Integrations = lazy(async () => ({ default: (await import('./Integrations')).Integrations }));
 const Thermostats = lazy(async () => ({ default: (await import('./Thermostats')).Thermostats }));
@@ -93,22 +94,31 @@ export function App() {
   const thermostats = useMatch(thermostatsPath);
   const viewingSettings = settingsIndex || integrations || thermostats;
   const settingsAccessMessage = thermostats ? 'Administrator sign-in is required to view thermostats.' : adminRequired;
+  const showSignedOutHealth = (session !== undefined || !!sessionError) && !session?.signedIn;
 
   useEffect(() => {
+    if (!showSignedOutHealth) return;
+    const lifetime = new AbortController();
     async function checkHealth() {
       try {
-        const response = await fetch('/api/health', { signal: AbortSignal.timeout(5000) });
+        const response = await fetch('/api/health', {
+          signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)]),
+        });
         if (!response.ok || (await response.json())?.status !== 'ok') {
           throw new Error(`Unexpected health response (HTTP ${response.status})`);
         }
-        setStatus('connected');
+        if (!lifetime.signal.aborted) setStatus('connected');
       } catch (error) {
+        if (lifetime.signal.aborted) return;
         console.error('Health check failed', error);
         setStatus('unavailable');
       }
     }
     void checkHealth();
+    return () => lifetime.abort();
+  }, [showSignedOutHealth]);
 
+  useEffect(() => {
     async function checkSession() {
       try {
         const current = await loadBrowserAuth();
@@ -156,15 +166,7 @@ export function App() {
     {session?.signedIn ? <Routes>
       <Route element={<AppLayout showSettings={isAdmin === true} signingOut={interaction === 'signOut'} sessionError={sessionError}
         signOut={() => { void interact(session, 'signOut'); }} />}>
-        <Route index element={<Stack spacing={2}>
-          <Typography variant="h1">Dashboard</Typography>
-          <Paper variant="outlined" sx={{ p: 2 }}>
-            <Stack spacing={1}>
-              <Typography variant="h2">Connectivity</Typography>
-              {health}
-            </Stack>
-          </Paper>
-        </Stack>} />
+        <Route index element={<Dashboard adminFetch={session.adminFetch} isAdmin={isAdmin} />} />
         <Route path="settings" element={isAdmin ? <SettingsLayout /> : <Stack spacing={2}>
           <Typography variant="h1">Settings</Typography>
           {isAdmin === undefined ? <CircularProgress size={24} aria-label="Checking administrator access" />
@@ -187,7 +189,7 @@ export function App() {
       sx={{ flex: 1, display: 'grid', placeItems: 'center', p: { xs: 2, sm: 3 } }}>
       <Stack spacing={2} sx={{ alignItems: 'center', textAlign: 'center' }}>
         <Typography variant="h1">Home Energy</Typography>
-        {health}
+        {showSignedOutHealth && health}
         {error}
         {viewingSettings && session !== undefined && <Alert severity="warning">{settingsAccessMessage}</Alert>}
         {session && <Button variant="contained" startIcon={<Login />} disabled={!!interaction}

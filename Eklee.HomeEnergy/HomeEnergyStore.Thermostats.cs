@@ -115,12 +115,56 @@ internal sealed partial class HomeEnergyStore
         {
             var observed = reader.IsDBNull(2) ? (DateTimeOffset?)null : DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(2));
             readings.Add(new(reader.GetInt64(0), reader.GetString(1), observed, observed is null ? null :
-                new(reader.GetDouble(3), reader.GetString(4), ReadDouble(reader, 5),
-                    reader.IsDBNull(6) ? null : (HvacMode)reader.GetInt32(6),
-                    reader.IsDBNull(7) ? null : (HvacActivity)reader.GetInt32(7)), ReadDouble(reader, 8)));
+                ReadHvacReading(reader), ReadDouble(reader, 8)));
         }
         return readings.ToArray();
     }
+
+    /// <inheritdoc/>
+    public async Task<ThermostatHistoryResponse> ReadThermostatHistoryAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT d.id, d.name, r.observed, r.temperature, r.unit, r.humidity, r.mode, r.activity, r.outdoor_celsius, s.enabled
+            FROM thermostat_settings s
+            LEFT JOIN hvac_devices d ON s.enabled = 1
+            LEFT JOIN hvac_readings r ON r.rowid IN (
+                SELECT recent.rowid FROM hvac_readings recent WHERE recent.device_id = d.id
+                ORDER BY recent.observed DESC LIMIT 3
+            )
+            WHERE s.id = 1
+            ORDER BY d.name, d.id, r.observed DESC;
+            """;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+            throw new InvalidDataException("Thermostat settings row is missing.");
+
+        var enabled = reader.GetBoolean(9);
+        var devices = new List<ThermostatHistoryDeviceResponse>();
+        List<ThermostatSampleResponse> readings = [];
+        do
+        {
+            if (reader.IsDBNull(0))
+                break;
+            var id = reader.GetInt64(0);
+            if (devices.Count == 0 || devices[^1].Id != id)
+            {
+                readings = [];
+                devices.Add(new(id, reader.GetString(1), readings));
+            }
+            if (!reader.IsDBNull(2))
+                readings.Add(new(DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(2)),
+                    ReadHvacReading(reader), ReadDouble(reader, 8)));
+        } while (await reader.ReadAsync(cancellationToken));
+
+        return new(enabled, devices);
+    }
+
+    private static HvacReading ReadHvacReading(SqliteDataReader reader) =>
+        new(reader.GetDouble(3), reader.GetString(4), ReadDouble(reader, 5),
+            reader.IsDBNull(6) ? null : (HvacMode)reader.GetInt32(6),
+            reader.IsDBNull(7) ? null : (HvacActivity)reader.GetInt32(7));
 
     private static double? ReadDouble(SqliteDataReader reader, int ordinal) =>
         reader.IsDBNull(ordinal) ? null : reader.GetDouble(ordinal);

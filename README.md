@@ -3,7 +3,7 @@ title: Home Energy
 description: Run, validate, and recover the standalone Home Energy service.
 ---
 
-Home Energy serves a React connectivity page and API from one ASP.NET Core
+Home Energy serves a React dashboard and API from one ASP.NET Core
 process. It starts with no integration keys or thermostat account and does not
 collect energy usage or calculate bills. Optional Honeywell TCC thermostat
 collection is off by default. `GET /api/health` remains anonymous and returns
@@ -174,9 +174,15 @@ or idle. Missing humidity, mode, activity, and outdoor temperature are unknown.
 Runtime estimates are bounded by consecutive saved readings with known
 activity; they do not bridge missing samples, settings changes, or restarts.
 
+The administrator dashboard shows up to three saved readings per detected
+thermostat, newest first. It shows **No thermostat configured** when collection
+is disabled, and distinguishes that state from an enabled thermostat awaiting
+its first valid sample.
+
 The thermostat API at `/api/admin/thermostats` requires the same administrator
 authorization as integration-key management. `GET` returns the settings and
-latest stored device readings without credentials. `PUT /account` saves
+latest stored device readings without credentials. `GET /recent-readings`
+returns the dashboard readings only while collection is enabled. `PUT /account` saves
 credentials. `POST /test` discovers devices with the saved account while
 collection is off and starts collection when it finds a device.
 `GET /weather-locations?zip=02108` looks up matching US cities and

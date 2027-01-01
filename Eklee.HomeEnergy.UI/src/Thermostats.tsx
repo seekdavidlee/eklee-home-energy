@@ -1,6 +1,7 @@
 import { Alert, Button, CircularProgress, Paper, Stack, TextField, Typography } from '@mui/material';
 import { useEffect, useState } from 'react';
 import type { AdminFetch } from './auth';
+import { ThermostatReading, type ThermostatReadingValue } from './ThermostatReading';
 
 type Device = { id: number; name: string };
 type WeatherLocation = { city: string; state: string; latitude: number; longitude: number };
@@ -14,14 +15,12 @@ type Status = {
   devices: (Device & {
     observed: string | null;
     stale: boolean;
-    reading: { temperature: number; unit: string; humidity: number | null; mode: number | null; activity: number | null } | null;
+    reading: ThermostatReadingValue | null;
     outdoorCelsius: number | null;
   })[];
 };
 
 const endpoint = '/api/admin/thermostats';
-const modes = ['Emergency heat', 'Heat', 'Off', 'Cool', 'Auto'];
-const activities = ['Idle', 'Heating', 'Cooling'];
 
 async function getStatus(adminFetch: AdminFetch, signal?: AbortSignal): Promise<Status> {
   const response = await adminFetch(endpoint, { signal: signal ?? AbortSignal.timeout(10000) });
@@ -186,14 +185,10 @@ export function Thermostats({ adminFetch }: { adminFetch: AdminFetch }) {
       {status.devices.length === 0 && <Typography>No thermostat devices have been recorded.</Typography>}
       {status.devices.map(device => <Paper key={device.id} variant="outlined" sx={{ p: 2 }}>
         <Typography variant="h4">{device.name}</Typography>
-        {device.reading && device.observed ? <>
-          <Typography>{device.reading.temperature} °{device.reading.unit} · {new Date(device.observed).toLocaleString()}
-            {device.stale ? ' (stale)' : ''}</Typography>
-          <Typography>Humidity: {device.reading.humidity === null ? 'Unknown' : `${device.reading.humidity}%`};
-            mode: {device.reading.mode === null ? 'Unknown' : modes[device.reading.mode]};
-            activity: {device.reading.activity === null ? 'Unknown' : activities[device.reading.activity]}</Typography>
-          <Typography>Outdoor: {device.outdoorCelsius === null ? 'Unavailable' : `${device.outdoorCelsius} °C`}</Typography>
-        </> : <Typography>No valid reading has been recorded.</Typography>}
+        {device.reading && device.observed
+          ? <ThermostatReading reading={device.reading} observed={device.observed}
+            outdoorCelsius={device.outdoorCelsius} stale={device.stale} />
+          : <Typography>No valid reading has been recorded.</Typography>}
       </Paper>)}
     </>}
   </Stack>;
