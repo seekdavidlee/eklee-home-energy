@@ -107,22 +107,35 @@ public sealed partial class IntegrationEndpointsTests
         var page = await context.NewPageAsync();
         await page.GotoAsync("/?settings=integrations");
         await Expect(page.GetByText("Administrator sign-in is required to view integrations.")).ToBeVisibleAsync();
+        await Expect(page).ToHaveURLAsync($"{origin}/settings/integrations");
+        await Expect(page.GetByRole(AriaRole.Navigation, new() { Name = "Main navigation" })).ToHaveCountAsync(0);
 
         await page.GetByRole(AriaRole.Button, new() { Name = "Sign in with Microsoft" }).ClickAsync();
         await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Sign out" })).ToBeVisibleAsync();
-        await page.GotoAsync("/");
+        var navigation = page.GetByRole(AriaRole.Navigation, new() { Name = "Main navigation" });
+        await navigation.GetByRole(AriaRole.Link, new() { Name = "Dashboard" }).ClickAsync();
         await Expect(page.GetByText("API connected", new() { Exact = true })).ToBeVisibleAsync();
-        await page.GetByRole(AriaRole.Link, new() { Name = "Settings > Integrations" }).ClickAsync();
+        await navigation.GetByRole(AriaRole.Link, new() { Name = "Settings" }).ClickAsync();
+        await Expect(page).ToHaveURLAsync($"{origin}/settings/integrations");
+        await Expect(navigation.GetByRole(AriaRole.Link, new() { Name = "Settings" })).ToHaveAttributeAsync("aria-current", "page");
+        var sections = page.GetByRole(AriaRole.Navigation, new() { Name = "Settings sections" });
+        await Expect(sections.GetByRole(AriaRole.Link, new() { Name = "Integrations" })).ToHaveAttributeAsync("aria-current", "page");
         await page.GetByLabel("Integration name").FillAsync("Chromium integration");
         await page.GetByRole(AriaRole.Button, new() { Name = "Generate key" }).ClickAsync();
         await Expect(page.GetByLabel("Full key")).ToBeVisibleAsync();
         await page.GetByRole(AriaRole.Button, new() { Name = "Done" }).ClickAsync();
 
+        await page.SetViewportSizeAsync(320, 720);
         await page.ReloadAsync();
         await Expect(page.GetByText("Chromium integration", new() { Exact = true })).ToBeVisibleAsync();
         await Expect(page.GetByLabel("Full key")).ToHaveCountAsync(0);
+        Assert.True(await page.EvaluateAsync<bool>("document.documentElement.scrollWidth <= window.innerWidth"),
+            "The Settings page should fit a phone viewport without page-level horizontal scrolling.");
+        await page.GotoAsync("/settings");
+        await Expect(page).ToHaveURLAsync($"{origin}/settings/integrations");
         await page.GetByRole(AriaRole.Button, new() { Name = "Sign out" }).ClickAsync();
         await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Sign in with Microsoft" })).ToBeVisibleAsync();
+        await Expect(navigation).ToHaveCountAsync(0);
     }
 
     private static async Task ValidateWorkloadIdentityAsync()

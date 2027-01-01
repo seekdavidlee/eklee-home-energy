@@ -46,6 +46,8 @@ app.UseAuthorization();
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
 app.MapHomeEnergyAuth(browserAuth);
 app.MapIntegrationEndpoints();
+app.MapFallbackToFile("/settings", "index.html");
+app.MapFallbackToFile("/settings/integrations", "index.html");
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();

@@ -117,8 +117,15 @@ sign in again. Keep the existing volume and Data Protection certificate and pass
 
 ## Settings and integration keys
 
-An administrator signs in and opens **Settings > Integrations** to set the
-IANA time zone, manage a write-only provider secret, or generate named keys.
+Home Energy follows Home Maintenance's Material UI theme, centered Microsoft
+sign-in screen, and signed-in navigation. The **Dashboard** shows API
+connectivity; it does not display energy readings. Only the verified
+administrator sees **Settings** in the main navigation.
+
+An administrator signs in and opens **Settings > Integrations**
+(`/settings/integrations`) to set the IANA time zone, manage a write-only
+provider secret, or generate named keys. Existing `/?settings=integrations`
+bookmarks redirect to the new page.
 The time zone is used for displaying key creation times. No provider consumes
 the stored secret in this release. The service encrypts it before writing it
 to SQLite; the API returns only whether a secret is configured.

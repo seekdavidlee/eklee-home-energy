@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { Alert, Button, Checkbox, Chip, CircularProgress, FormControlLabel, Paper, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import type { AdminFetch } from './auth';
 
 type KeyMetadata = { id: string; name: string; prefix: string; createdAt: string; revoked: boolean };
@@ -137,60 +138,72 @@ export function Integrations({ adminFetch }: { adminFetch: AdminFetch }) {
   }
 
   return (
-    <section className="settings" aria-labelledby="integrations-title">
-      <a href="/">Back to Home Energy</a>
-      <h2 id="integrations-title">Settings / Integrations</h2>
-      {error && <p role="alert">{error}</p>}
-      {notice && <p role="status">{notice}</p>}
-      {!settings && !error && <p role="status">Loading settings...</p>}
+    <Stack component="section" spacing={2} aria-labelledby="integrations-title" sx={{ minWidth: 0 }}>
+      <Typography variant="h2" id="integrations-title">Integrations</Typography>
+      {error && <Alert severity="error">{error}</Alert>}
+      {notice && <Alert severity="success" role="status">{notice}</Alert>}
+      {!settings && !error && <CircularProgress size={24} aria-label="Loading settings" />}
       {settings && (
         <>
-          <form onSubmit={saveSettings}>
-            <fieldset disabled={busy}>
-              <legend>Deployment settings</legend>
-              <label>Time zone <input key={settings.timeZone} name="timeZone" defaultValue={settings.timeZone}
-                maxLength={128} placeholder="America/Chicago" required /></label>
-              <p>{settings.providerSecretConfigured ? 'A provider secret is stored.' : 'No provider secret is stored.'}</p>
-              <label>Replace provider secret <input name="providerSecret" type="password" autoComplete="new-password"
-                maxLength={4096} /></label>
+          <Paper variant="outlined" sx={{ p: 2 }}>
+            <Stack component="form" onSubmit={saveSettings} spacing={2} sx={{ alignItems: 'flex-start' }}>
+              <Typography variant="h3">Deployment settings</Typography>
+              <TextField label="Time zone" key={settings.timeZone} name="timeZone" defaultValue={settings.timeZone}
+                slotProps={{ htmlInput: { maxLength: 128 } }} placeholder="America/Chicago" required disabled={busy} />
+              <Typography>{settings.providerSecretConfigured ? 'A provider secret is stored.' : 'No provider secret is stored.'}</Typography>
+              <TextField label="Replace provider secret" name="providerSecret" type="password" autoComplete="new-password"
+                slotProps={{ htmlInput: { maxLength: 4096 } }} disabled={busy} />
               {settings.providerSecretConfigured && (
-                <label><input type="checkbox" name="clearSecret" /> Remove the stored provider secret</label>
+                <FormControlLabel control={<Checkbox name="clearSecret" />} label="Remove the stored provider secret" disabled={busy} />
               )}
-              <button type="submit">Save settings</button>
-            </fieldset>
-          </form>
-
-          <h3>Integration keys</h3>
-          <form onSubmit={createKey}>
-            <label>Integration name <input name="name" maxLength={100} required disabled={busy || !!created} /></label>
-            <button type="submit" disabled={busy || !!created}>Generate key</button>
-          </form>
-          {created && (
-            <section aria-labelledby="key-created-title">
-              <h4 id="key-created-title">New key for {created.metadata.name}</h4>
-              <p role="status">Copy this key now. You cannot retrieve it after closing this confirmation.</p>
-              <label>Full key <input className="full-key" type="text" readOnly value={created.key} /></label>
-              <button type="button" onClick={() => void copyKey(created.key)}>Copy key</button>{' '}
-              <button type="button" onClick={() => { setCreated(undefined); setNotice(''); }}>Done</button>
-            </section>
-          )}
-          {keys.length === 0 ? <p>No integration keys yet.</p> : (
-            <ul>
-              {keys.map(key => (
-                <li key={key.id}>
-                  <strong>{key.name}</strong> ({key.prefix}){' '}
-                  <time dateTime={key.createdAt}>{new Date(key.createdAt).toLocaleString(undefined,
-                    { timeZone: settings.timeZone, dateStyle: 'medium', timeStyle: 'short' })}</time>{' '}
-                  {key.revoked ? 'Revoked' : (
-                    <>Active{' '}<button type="button" disabled={busy} onClick={() => void revokeKey(key)}
-                      aria-label={`Revoke ${key.name} (${key.prefix})`}>Revoke</button></>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
+              <Button type="submit" variant="contained" disabled={busy}>Save settings</Button>
+            </Stack>
+          </Paper>
+          <Paper variant="outlined" sx={{ p: 2 }}>
+            <Stack spacing={2}>
+              <Typography variant="h3">Integration keys</Typography>
+              <Stack component="form" onSubmit={createKey} direction={{ xs: 'column', sm: 'row' }}
+                spacing={1} sx={{ alignItems: { sm: 'center' } }}>
+                <TextField label="Integration name" name="name" slotProps={{ htmlInput: { maxLength: 100 } }}
+                  required disabled={busy || !!created} />
+                <Button type="submit" variant="contained" disabled={busy || !!created} sx={{ flexShrink: 0 }}>Generate key</Button>
+              </Stack>
+              {created && (
+                <Stack component="section" spacing={1} aria-labelledby="key-created-title" sx={{ overflowWrap: 'anywhere' }}>
+                  <Typography component="h4" variant="h3" id="key-created-title">New key for {created.metadata.name}</Typography>
+                  <Alert severity="warning" role="status">Copy this key now. You cannot retrieve it after closing this confirmation.</Alert>
+                  <TextField label="Full key" value={created.key} slotProps={{ input: { readOnly: true },
+                    htmlInput: { spellCheck: false, autoComplete: 'off' } }} />
+                  <Stack direction="row" spacing={1}>
+                    <Button onClick={() => void copyKey(created.key)}>Copy key</Button>
+                    <Button variant="contained" onClick={() => { setCreated(undefined); setNotice(''); }}>Done</Button>
+                  </Stack>
+                </Stack>
+              )}
+              {keys.length === 0 ? <Typography>No integration keys yet.</Typography> : (
+                <TableContainer>
+                  <Table aria-label="Integration keys">
+                    <TableHead><TableRow>
+                      <TableCell>Integration</TableCell><TableCell>Key prefix</TableCell><TableCell>Created</TableCell>
+                      <TableCell>Status</TableCell><TableCell>Actions</TableCell>
+                    </TableRow></TableHead>
+                    <TableBody>{keys.map(key => <TableRow key={key.id}>
+                      <TableCell component="th" scope="row" sx={{ maxWidth: 240 }}>{key.name}</TableCell>
+                      <TableCell><code>{key.prefix}</code></TableCell>
+                      <TableCell><time dateTime={key.createdAt}>{new Date(key.createdAt).toLocaleString(undefined,
+                        { timeZone: settings.timeZone, dateStyle: 'medium', timeStyle: 'short' })}</time></TableCell>
+                      <TableCell><Chip size="small" label={key.revoked ? 'Revoked' : 'Active'}
+                        color={key.revoked ? 'default' : 'success'} /></TableCell>
+                      <TableCell>{!key.revoked && <Button color="error" disabled={busy} onClick={() => void revokeKey(key)}
+                        aria-label={`Revoke ${key.name} (${key.prefix})`}>Revoke</Button>}</TableCell>
+                    </TableRow>)}</TableBody>
+                  </Table>
+                </TableContainer>
+              )}
+            </Stack>
+          </Paper>
         </>
       )}
-    </section>
+    </Stack>
   );
 }
