@@ -78,8 +78,8 @@ function Invoke-E2eCommand {
         'ad app' {
             if ($Arguments[2] -eq 'list' -or $Arguments[2] -eq 'create') {
                 $name = $Arguments[[array]::IndexOf($Arguments, '--display-name') + 1]
-                $app = if ($name -ceq "$repository runner-e2e API") { $api }
-                elseif ($name -ceq "$repository runner-e2e workload") { $client }
+                $app = if ($name -ceq 'home-energy-api' -or $name -ceq "$repository runner-e2e API") { $api }
+                elseif ($name -ceq 'home-energy-workload' -or $name -ceq "$repository runner-e2e workload") { $client }
                 else { throw "Unexpected app registration: $name" }
                 if ($Arguments[2] -eq 'create') {
                     $app.displayName = $name

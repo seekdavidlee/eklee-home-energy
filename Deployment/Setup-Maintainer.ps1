@@ -120,10 +120,25 @@ function Set-RunnerEnvironment {
 }
 
 function Get-EntraApp {
-    param([string]$Name)
+    param([string]$Name, [string]$LegacyName)
     $apps = @(Invoke-EntraJson @('ad', 'app', 'list', '--all', '--display-name', $Name) |
         Where-Object displayName -EQ $Name)
     if ($apps.Count -gt 1) { throw "Multiple Entra app registrations are named '$Name'." }
+
+    $legacyApps = if ($LegacyName) {
+        @(Invoke-EntraJson @('ad', 'app', 'list', '--all', '--display-name', $LegacyName) |
+            Where-Object displayName -EQ $LegacyName)
+    } else { @() }
+    if ($legacyApps.Count -gt 1) { throw "Multiple Entra app registrations are named '$LegacyName'." }
+    if ($apps.Count -eq 0 -and $legacyApps.Count -eq 1) {
+        $legacy = $legacyApps[0]
+        Invoke-EntraWrite PATCH "https://graph.microsoft.com/v1.0/applications/$($legacy.id)" @{
+            displayName = $Name
+        }
+        $legacy.displayName = $Name
+        $apps = @($legacy)
+    }
+
     $app = if ($apps.Count) { $apps[0] } else {
         Invoke-EntraJson @('ad', 'app', 'create', '--display-name', $Name, '--sign-in-audience', 'AzureADMyOrg')
     }
@@ -158,8 +173,8 @@ function Initialize-RunnerIdentity {
     Set-RunnerEnvironment $Repository
 
     $graph = 'https://graph.microsoft.com/v1.0'
-    $api = Get-EntraApp "$Repository runner-e2e API"
-    $client = Get-EntraApp "$Repository runner-e2e workload"
+    $api = Get-EntraApp 'home-energy-api' "$Repository runner-e2e API"
+    $client = Get-EntraApp 'home-energy-workload' "$Repository runner-e2e workload"
     $identifier = "api://$($api.appId)"
     if ($client.appRoles -or $client.identifierUris -or $client.api.oauth2PermissionScopes -or
         $api.api.oauth2PermissionScopes -or ($api.identifierUris | Where-Object { $_ -cne $identifier })) {

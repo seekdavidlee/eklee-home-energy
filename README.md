@@ -175,6 +175,8 @@ It restricts `runner-e2e` to `feature/*`, `fix/*`, `doc/*`, and `refactor/*`
 and sets the `E2E_TENANT_ID`, `E2E_CLIENT_ID`, `E2E_PRINCIPAL_OBJECT_ID`, and
 `E2E_API_CLIENT_ID` environment variables. It does not deploy the app or
 grant access to Azure resources or production APIs.
+The dedicated E2E registrations are named `home-energy-api` and
+`home-energy-workload`.
 
 Restrict branch writes to trusted contributors and require environment
 approval for unreviewed changes. Setup preserves existing protection rules
