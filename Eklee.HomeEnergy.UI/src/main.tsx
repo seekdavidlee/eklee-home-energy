@@ -1,15 +1,14 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Integrations } from './Integrations';
+import { loadBrowserAuth } from './auth';
 import './style.css';
-
-type Session = { signInAvailable: boolean; signedIn: boolean; isAdmin: boolean; csrfToken: string | null };
 
 function App() {
   const [status, setStatus] = useState('Checking API connection...');
-  const [session, setSession] = useState<Session>();
+  const [session, setSession] = useState<Awaited<ReturnType<typeof loadBrowserAuth>>>();
+  const [isAdmin, setIsAdmin] = useState(false);
   const [sessionError, setSessionError] = useState('');
-  const csrfToken = session?.csrfToken;
   const showSettings = new URLSearchParams(location.search).get('settings') === 'integrations';
 
   useEffect(() => {
@@ -29,30 +28,37 @@ function App() {
 
     async function checkSession() {
       try {
-        const response = await fetch('/api/auth/session', { signal: AbortSignal.timeout(5000) });
-        if (!response.ok) {
-          throw new Error(`Session request returned HTTP ${response.status}.`);
-        }
-        const current: Session = await response.json();
+        const current = await loadBrowserAuth();
         setSession(current);
-      } catch (error) {
-        console.error('Session check failed', error);
-        setSessionError('Sign-in status is unavailable. Reload to try again.');
+        if (current?.signedIn) {
+          const response = await current.adminFetch('/api/auth/session', { signal: AbortSignal.timeout(5000) });
+          if (response.status !== 204 && response.status !== 403) {
+            throw new Error(`Session request returned HTTP ${response.status}.`);
+          }
+          setIsAdmin(response.status === 204);
+        }
+      } catch {
+        setSessionError('Sign-in status is unavailable. Sign out and sign in again, or reload to retry.');
       }
     }
     void checkSession();
   }, []);
 
-  async function logout(token: string) {
+  async function signIn() {
     setSessionError('');
     try {
-      const response = await fetch('/api/auth/logout', { method: 'POST', headers: { 'X-CSRF-Token': token } });
-      if (!response.ok) {
-        throw new Error(`Sign-out returned HTTP ${response.status}.`);
-      }
+      await session?.signIn();
+    } catch {
+      setSessionError('Sign-in failed. Reload and try again.');
+    }
+  }
+
+  async function logout() {
+    setSessionError('');
+    try {
+      await session?.signOut();
       location.assign('/');
-    } catch (error) {
-      console.error('Sign-out failed', error);
+    } catch {
       setSessionError('Sign-out failed. Reload and try again.');
     }
   }
@@ -62,15 +68,15 @@ function App() {
       <h1>Home Energy</h1>
       <p role="status">{status}</p>
       {sessionError && <p role="alert">{sessionError}</p>}
-      {session?.signInAvailable && !session.signedIn && <a href="/api/auth/login">Sign in with Microsoft</a>}
-      {session?.signedIn && csrfToken && (
-        <button type="button" onClick={() => void logout(csrfToken)}>Sign out</button>
+      {session && !session.signedIn && (
+        <button type="button" onClick={() => void signIn()}>Sign in with Microsoft</button>
       )}
-      {!showSettings && session?.isAdmin && (
+      {session?.signedIn && <button type="button" onClick={() => void logout()}>Sign out</button>}
+      {!showSettings && isAdmin && (
         <p><a href="/?settings=integrations">Settings &gt; Integrations</a></p>
       )}
-      {showSettings && session && (session.isAdmin && csrfToken
-        ? <Integrations csrfToken={csrfToken} />
+      {showSettings && session !== undefined && (isAdmin && session
+        ? <Integrations adminFetch={session.adminFetch} />
         : <p>Administrator sign-in is required to view integrations. <a href="/">Go back</a>.</p>)}
     </>
   );

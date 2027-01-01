@@ -1,28 +1,25 @@
 @baseUrl = https://energy.example.com:8443
-@sessionCookie = {{$processEnv HOME_ENERGY_SESSION_COOKIE}}
-@csrfCookie = {{$processEnv HOME_ENERGY_CSRF_COOKIE}}
-@csrfToken = {{$processEnv HOME_ENERGY_CSRF_TOKEN}}
+@adminAccessToken = {{$processEnv HOME_ENERGY_ADMIN_ACCESS_TOKEN}}
 @integrationKey = {{$processEnv HOME_ENERGY_INTEGRATION_KEY}}
 @keyId = 00000000-0000-0000-0000-000000000000
 
 ### Public health (200)
 GET {{baseUrl}}/api/health
 
-### Start sign-in in a browser (302)
-GET {{baseUrl}}/api/auth/login
+### Public SPA configuration (200 when enabled over HTTPS, otherwise 204)
+GET {{baseUrl}}/api/auth/config
 
-### Read browser session and get the CSRF request token (200)
+### Check administrator access (204 as admin, 403 as non-admin)
 GET {{baseUrl}}/api/auth/session
-Cookie: __Host-HomeEnergy={{sessionCookie}}
+Authorization: Bearer {{adminAccessToken}}
 
 ### Read deployment settings (200 as admin, 403 as non-admin)
 GET {{baseUrl}}/api/admin/settings
-Cookie: __Host-HomeEnergy={{sessionCookie}}
+Authorization: Bearer {{adminAccessToken}}
 
 ### Set the time zone without changing the existing provider secret (200)
 PUT {{baseUrl}}/api/admin/settings
-Cookie: __Host-HomeEnergy={{sessionCookie}}; __Host-HomeEnergyCsrf={{csrfCookie}}
-X-CSRF-Token: {{csrfToken}}
+Authorization: Bearer {{adminAccessToken}}
 Content-Type: application/json
 
 {
@@ -32,12 +29,11 @@ Content-Type: application/json
 
 ### List integration key metadata (200)
 GET {{baseUrl}}/api/admin/integration-keys
-Cookie: __Host-HomeEnergy={{sessionCookie}}
+Authorization: Bearer {{adminAccessToken}}
 
 ### Issue a key (201; do not log the response)
 POST {{baseUrl}}/api/admin/integration-keys
-Cookie: __Host-HomeEnergy={{sessionCookie}}; __Host-HomeEnergyCsrf={{csrfCookie}}
-X-CSRF-Token: {{csrfToken}}
+Authorization: Bearer {{adminAccessToken}}
 Content-Type: application/json
 
 {
@@ -46,7 +42,7 @@ Content-Type: application/json
 
 ### Read key metadata (replace keyId with the ID from Location; 404 if absent)
 GET {{baseUrl}}/api/admin/integration-keys/{{keyId}}
-Cookie: __Host-HomeEnergy={{sessionCookie}}
+Authorization: Bearer {{adminAccessToken}}
 
 ### Test integration access (200 with a valid key, 401 once revoked)
 GET {{baseUrl}}/api/integration/status
@@ -54,10 +50,4 @@ Authorization: Bearer {{integrationKey}}
 
 ### Revoke a key without removing its metadata (204; 404 if absent)
 DELETE {{baseUrl}}/api/admin/integration-keys/{{keyId}}
-Cookie: __Host-HomeEnergy={{sessionCookie}}; __Host-HomeEnergyCsrf={{csrfCookie}}
-X-CSRF-Token: {{csrfToken}}
-
-### End the local session (204)
-POST {{baseUrl}}/api/auth/logout
-Cookie: __Host-HomeEnergy={{sessionCookie}}; __Host-HomeEnergyCsrf={{csrfCookie}}
-X-CSRF-Token: {{csrfToken}}
+Authorization: Bearer {{adminAccessToken}}

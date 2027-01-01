@@ -6,15 +6,13 @@ import { Integrations } from './Integrations';
 
 afterEach(() => {
   cleanup();
-  vi.unstubAllGlobals();
 });
 
 test('rejects simultaneous replacement and removal of the provider secret', async () => {
   const fetchMock = vi.fn((url: string) => Promise.resolve(Response.json(url.endsWith('/settings')
     ? { timeZone: 'UTC', providerSecretConfigured: true }
     : [])));
-  vi.stubGlobal('fetch', fetchMock);
-  render(<Integrations csrfToken="test-csrf" />);
+  render(<Integrations adminFetch={fetchMock} />);
 
   fireEvent.change(await screen.findByLabelText('Replace provider secret'), { target: { value: 'replacement' } });
   fireEvent.click(screen.getByRole('checkbox', { name: 'Remove the stored provider secret' }));

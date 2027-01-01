@@ -35,28 +35,33 @@ serves both the compiled UI and the API from the same origin.
 For an Ubuntu branch preview with Docker-based Caddy and automatic image refresh,
 use the [Docker Compose setup](./Docker/README.md).
 
-1. Register a single-tenant Microsoft Entra ID application. Add a **Web**
-   redirect URI matching the public origin exactly, for example
-   `https://energy.example.com:8443/signin-oidc`. Create an app role for users
-   with the exact value `HomeEnergy.Admin`, and assign it to administrators
-   in the enterprise application. Other signed-in tenant users cannot access
-   the admin screen or APIs. Role changes take effect after a new local
-   session; sessions expire after one hour. **Sign out** ends the local
-   session, not the Microsoft browser session.
+1. Create two single-tenant Microsoft Entra registrations, one for the SPA
+   and one for the API. On the SPA, add a **Single-page application** redirect
+   URI for the public origin with a trailing slash, for example
+   `https://energy.example.com:8443/`. Do not create a client secret or enable
+   implicit grants. On the API, set the requested access token version to `2`
+   and expose the delegated scope `api://<API application ID>/access_as_user`.
+   Add that delegated permission to the SPA and grant consent as required by
+   the tenant. Find the administrator's user **Object ID** in that tenant
+   and set `Entra__AllowedUserObjectId`. Only that user can administer Home
+   Energy. The API requires both the delegated scope and a matching user
+   object ID. No Entra app role is required for administration.
+   **Sign out** clears Home Energy's browser session, not the Microsoft session.
 2. For a direct HTTPS deployment, provide a TLS certificate and private key
-   for Kestrel. For either deployment, provide a separate password-protected
-   RSA PFX and its password file for encrypting
-   the ASP.NET Core Data Protection keys. Mount these files and the Entra
-   client secret file read-only. Give the container user access without
-   granting access to other host users. Keep secrets out of client builds,
-   command lines, and logs.
+   for Kestrel. Home Energy uses a separate password-protected RSA PFX and
+   its password file to encrypt the ASP.NET Core Data Protection keys. The
+   Ubuntu preview setup generates these files on first install. For a manual
+   deployment, provide them and mount them read-only with access limited to
+   the container user and deployment operators. Keep secrets out of client
+   builds, command lines, and logs.
 3. Use a persistent volume for `/data`. An existing volume or bind mount
    must be writable by the non-root container user `app` (UID 1654).
    Run one service instance per data directory. Set `AllowedHosts` to the
    deployment hostname.
 
 Example using a named volume and a host directory of mounted secrets. Set
-`Entra__TenantId` and `Entra__ClientId` in the operator shell before starting:
+`Entra__TenantId`, `Entra__ClientId` (SPA), `Entra__ApiClientId`, and
+`Entra__AllowedUserObjectId` in the operator shell before starting:
 
 ```sh
 docker volume create home-energy-data
@@ -66,8 +71,8 @@ docker run -d --name home-energy -p 8443:8443 \
   -e ASPNETCORE_URLS=https://+:8443 -e AllowedHosts=energy.example.com \
   -e Kestrel__Certificates__Default__Path=/run/home-energy/tls.pem \
   -e Kestrel__Certificates__Default__KeyPath=/run/home-energy/tls-key.pem \
-  -e Entra__TenantId -e Entra__ClientId \
-  -e Entra__ClientSecretFile=/run/home-energy/entra-client-secret \
+  -e Entra__TenantId -e Entra__ClientId -e Entra__ApiClientId \
+  -e Entra__AllowedUserObjectId \
   -e Storage__ProtectionCertificatePath=/run/home-energy/protection.pfx \
   -e Storage__ProtectionCertificatePasswordFile=/run/home-energy/protection-password \
   home-energy:local
@@ -75,11 +80,14 @@ docker run -d --name home-energy -p 8443:8443 \
 
 By default, sign-in and integration-key requests require HTTPS directly to
 Kestrel. To use TLS termination instead, follow the
-[Caddy setup](./Docker/README.md). Home Energy accepts a single
-`X-Forwarded-Proto: https` value only from the socket peer configured in
-`ReverseProxy__TrustedAddress`. Do not expose the HTTP backend outside the
-trusted Docker network. With no Entra settings, the app still serves its
+[Caddy setup](./Docker/README.md). The preview sets
+`ReverseProxy__PrivateHttpUpstream=true` to allow authentication over the
+private HTTP upstream. Caddy enforces public HTTPS; do not enable this
+setting on an externally reachable HTTP listener. With no Entra settings, the app still serves its
 connectivity page and health endpoint, but sign-in and administration are disabled.
+When upgrading from server-side sign-in, configure the new SPA and API
+registrations, remove `Entra__ClientSecretFile` from the deployment, and
+sign in again. Keep the existing volume and Data Protection certificate and password.
 
 ## Settings and integration keys
 
@@ -145,7 +153,7 @@ bash .github/scripts/smoke-test.sh home-energy:local
 ```
 
 The smoke test starts a temporary container, verifies the API and page, then
-removes the container. The .NET tests exercise cookie authorization, integration
+removes the container. The .NET tests exercise delegated bearer authorization, integration
 keys over real loopback HTTPS, and backup and restore with isolated SQLite
 storage. These checks do not require or contact an Entra tenant. To browse the
 image without sign-in at `http://127.0.0.1:8080`:
@@ -160,9 +168,10 @@ CI runs .NET, UI, and automation/container checks in separate jobs. Before an
 issue-branch preview can publish, Chromium also exercises the signed-in UI
 against a local HTTPS test host with disposable SQLite storage. Like Home
 Maintenance, the CI job uses GitHub OIDC to obtain a live Entra workload
-token. Only the test host uses that identity to set up a browser session.
-This test does not automate Microsoft's interactive sign-in, and the
-published app does not accept the workload token for administrator access.
+token. Only the test uses that identity to authorize the browser scenario.
+Chromium uses a simulated Entra authorization-code exchange and test-issued
+delegated tokens against the real API. The published app does not accept the
+workload token for administrator access.
 
 Before the first preview push, use [Setup-Maintainer.ps1](./Deployment/Setup-Maintainer.ps1)
 with PowerShell 7.4+. Sign in to Azure CLI as a user who can create Entra

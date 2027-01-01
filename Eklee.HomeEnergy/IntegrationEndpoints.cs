@@ -11,7 +11,6 @@ internal static class IntegrationEndpoints
             TypedResults.Ok(await store.GetSettingsAsync(ct)))
             .WithSummary("Read the time zone and whether a provider secret is configured.");
         admin.MapPut("/settings", UpdateSettingsAsync)
-            .AddEndpointFilter(HomeEnergyAuth.ValidateAntiforgeryAsync)
             .WithSummary("Update the time zone and optionally replace or clear the provider secret.");
 
         var keys = admin.MapGroup("/integration-keys");
@@ -22,17 +21,16 @@ internal static class IntegrationEndpoints
             Guid id, IHomeEnergyStore store, CancellationToken ct) =>
             await store.GetKeyAsync(id, ct) is { } key ? TypedResults.Ok(key) : TypedResults.NotFound())
             .WithSummary("Read one integration key's metadata.");
-        keys.MapPost("", CreateKeyAsync).AddEndpointFilter(HomeEnergyAuth.ValidateAntiforgeryAsync)
+        keys.MapPost("", CreateKeyAsync)
             .WithSummary("Generate a named key and disclose the full value once.");
         keys.MapDelete("/{id:guid}", async Task<Results<NoContent, NotFound>> (
             Guid id, IHomeEnergyStore store, CancellationToken ct) =>
             await store.RevokeKeyAsync(id, ct) ? TypedResults.NoContent() : TypedResults.NotFound())
-            .AddEndpointFilter(HomeEnergyAuth.ValidateAntiforgeryAsync)
             .WithSummary("Revoke an integration key without deleting its metadata.");
 
         app.MapGet("/api/integration/status", () => TypedResults.Ok(new IntegrationStatusResponse("ok")))
             .RequireAuthorization(HomeEnergyAuth.KeyPolicy)
-            .WithSummary("Verify integration access over direct HTTPS without reading energy data.");
+            .WithSummary("Verify integration access over HTTPS without reading energy data.");
     }
 
     private static async Task<Results<Ok<SettingsResponse>, ValidationProblem>> UpdateSettingsAsync(

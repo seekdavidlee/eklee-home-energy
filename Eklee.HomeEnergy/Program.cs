@@ -17,14 +17,13 @@ else
         .ProtectKeysWithCertificate(certificate).UnprotectKeysWithAnyCertificate(certificate);
 }
 
-var signInEnabled = builder.Services.AddHomeEnergyAuth(builder.Configuration, certificate is not null);
+var browserAuth = builder.Services.AddHomeEnergyAuth(builder.Configuration, certificate is not null);
 builder.Services.AddSingleton<IHomeEnergyStore>(services => new HomeEnergyStore(
     Path.Combine(storagePath, "home-energy.db"), services.GetRequiredService<IDataProtectionProvider>()));
 builder.Services.AddOpenApi();
 builder.Services.AddProblemDetails();
 
 var app = builder.Build();
-app.UseHomeEnergyProxy();
 await app.Services.GetRequiredService<IHomeEnergyStore>().InitializeAsync(app.Lifetime.ApplicationStopping);
 
 app.UseExceptionHandler();
@@ -45,7 +44,7 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
-app.MapHomeEnergyAuth(signInEnabled);
+app.MapHomeEnergyAuth(browserAuth);
 app.MapIntegrationEndpoints();
 if (app.Environment.IsDevelopment())
 {

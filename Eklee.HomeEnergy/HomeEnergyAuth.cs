@@ -1,19 +1,16 @@
 namespace Eklee.HomeEnergy;
 
 using System.Security.Cryptography.X509Certificates;
-using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication;
-using Microsoft.AspNetCore.Authentication.Cookies;
-using Microsoft.AspNetCore.Authentication.OpenIdConnect;
-using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.IdentityModel.Tokens;
 
 internal static class HomeEnergyAuth
 {
-    internal const string AdminRole = "HomeEnergy.Admin";
     internal const string AdminPolicy = "HomeEnergyAdmin";
     internal const string KeyPolicy = "IntegrationRead";
     internal const string KeyScheme = "IntegrationKey";
-    internal const string SessionScheme = CookieAuthenticationDefaults.AuthenticationScheme;
+    internal const string DelegatedScope = "access_as_user";
 
     internal static X509Certificate2? LoadProtectionCertificate(IConfiguration configuration)
     {
@@ -41,154 +38,95 @@ internal static class HomeEnergyAuth
         return certificate;
     }
 
-    internal static bool AddHomeEnergyAuth(this IServiceCollection services, IConfiguration configuration, bool hasProtection)
+    internal static BrowserAuthConfig? AddHomeEnergyAuth(this IServiceCollection services, IConfiguration configuration, bool hasProtection)
     {
         var tenant = configuration["Entra:TenantId"];
         var client = configuration["Entra:ClientId"];
-        var secretPath = configuration["Entra:ClientSecretFile"];
-        var enabled = tenant is not null || client is not null || secretPath is not null;
-        var authentication = services.AddAuthentication(SessionScheme)
-            .AddCookie(options =>
-            {
-                options.Cookie.Name = "__Host-HomeEnergy";
-                options.Cookie.Path = "/";
-                options.Cookie.HttpOnly = true;
-                options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
-                options.Cookie.SameSite = SameSiteMode.Strict;
-                options.ExpireTimeSpan = TimeSpan.FromHours(1);
-                options.SlidingExpiration = false;
-                options.Events.OnRedirectToLogin = context =>
-                {
-                    context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-                    return Task.CompletedTask;
-                };
-                options.Events.OnRedirectToAccessDenied = context =>
-                {
-                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                    return Task.CompletedTask;
-                };
-                options.Events.OnValidatePrincipal = context =>
-                {
-                    if (!enabled || !HomeEnergyTransport.IsHttps(context.HttpContext))
-                    {
-                        context.RejectPrincipal();
-                    }
-
-                    return Task.CompletedTask;
-                };
-            })
-            .AddScheme<AuthenticationSchemeOptions, IntegrationKeyHandler>(KeyScheme, _ => { });
-
-        if (enabled)
+        var api = configuration["Entra:ApiClientId"];
+        var admin = configuration["Entra:AllowedUserObjectId"];
+        BrowserAuthConfig? browser = null;
+        Guid? allowedUser = null;
+        if (tenant is not null || client is not null || api is not null || admin is not null)
         {
-            if (!hasProtection || !Guid.TryParse(tenant, out var tenantId) || !Guid.TryParse(client, out var clientId)
-                || string.IsNullOrWhiteSpace(secretPath))
+            if (!hasProtection || !Guid.TryParse(tenant, out var tenantId) || tenantId == Guid.Empty
+                || !Guid.TryParse(client, out var clientId) || clientId == Guid.Empty
+                || !Guid.TryParse(api, out var apiId) || apiId == Guid.Empty || apiId == clientId
+                || !Guid.TryParse(admin, out var adminId) || adminId == Guid.Empty)
             {
-                throw new InvalidOperationException("Entra sign-in requires tenant and client IDs, a client secret file, and a storage protection certificate.");
+                throw new InvalidOperationException(
+                    "Entra sign-in requires a tenant ID, distinct SPA and API application IDs, an allowed user object ID, and a storage protection certificate.");
             }
 
-            var clientSecret = File.ReadAllText(secretPath).TrimEnd('\r', '\n');
-            if (string.IsNullOrWhiteSpace(clientSecret))
-            {
-                throw new InvalidOperationException("The Entra client secret file is empty.");
-            }
+            browser = new(tenantId, clientId, apiId, $"api://{apiId:D}/{DelegatedScope}");
+            allowedUser = adminId;
+        }
 
-            authentication.AddOpenIdConnect(OpenIdConnectDefaults.AuthenticationScheme, options =>
+        services.AddAuthentication()
+            .AddScheme<AuthenticationSchemeOptions, IntegrationKeyHandler>(KeyScheme, _ => { })
+            .AddJwtBearer(options =>
             {
-                options.Authority = $"https://login.microsoftonline.com/{tenantId:D}/v2.0";
-                options.ClientId = clientId.ToString("D");
-                options.ClientSecret = clientSecret;
-                options.ResponseType = OpenIdConnectResponseType.Code;
-                options.UsePkce = true;
-                options.MapInboundClaims = false;
-                options.SaveTokens = false;
-                options.TokenValidationParameters.RoleClaimType = "roles";
                 options.Events.OnMessageReceived = context =>
                 {
-                    if (!HomeEnergyTransport.IsHttps(context.HttpContext))
+                    if (browser is null || !HomeEnergyTransport.AllowsAuthentication(context.HttpContext, configuration))
                     {
-                        context.Fail("The sign-in callback requires HTTPS.");
+                        context.NoResult();
                     }
 
                     return Task.CompletedTask;
+                };
+                if (browser is null)
+                {
+                    return;
+                }
+
+                options.Authority = $"https://login.microsoftonline.com/{browser.TenantId:D}/v2.0";
+                options.Audience = browser.ApiClientId.ToString("D");
+                options.MapInboundClaims = false;
+                options.TokenValidationParameters = new TokenValidationParameters
+                {
+                    ValidIssuer = options.Authority,
+                    ValidAudience = options.Audience,
+                    IgnoreTrailingSlashWhenValidatingAudience = false,
+                    ValidateIssuerSigningKey = true,
+                    ValidAlgorithms = [SecurityAlgorithms.RsaSha256],
                 };
                 options.Events.OnTokenValidated = context =>
                 {
-                    if (!Guid.TryParse(context.Principal?.FindFirst("tid")?.Value, out var tokenTenant) || tokenTenant != tenantId)
+                    if (!Guid.TryParse(context.Principal?.FindFirst("tid")?.Value, out var tokenTenant)
+                        || tokenTenant != browser.TenantId
+                        || !Guid.TryParse(context.Principal?.FindFirst("azp")?.Value, out var tokenClient)
+                        || tokenClient != browser.ClientId
+                        || context.Principal?.FindFirst("scp")?.Value.Split(' ').Contains(DelegatedScope, StringComparer.Ordinal) != true)
                     {
-                        context.Fail("The sign-in token does not belong to the configured tenant.");
+                        context.Fail("The access token is not delegated to the configured Home Energy SPA.");
                     }
 
                     return Task.CompletedTask;
                 };
-                options.Events.OnRemoteFailure = context =>
-                {
-                    context.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>()
-                        .CreateLogger("HomeEnergy.SignIn").LogWarning("Entra sign-in failed.");
-                    context.HandleResponse();
-                    context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-                    return Task.CompletedTask;
-                };
             });
-        }
 
         services.AddAuthorizationBuilder()
-            .AddPolicy(AdminPolicy, policy => policy.AddAuthenticationSchemes(SessionScheme)
-                .RequireAuthenticatedUser().RequireRole(AdminRole))
+            .AddPolicy(AdminPolicy, policy => policy.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme)
+                .RequireAuthenticatedUser()
+                .RequireAssertion(context => Guid.TryParse(context.User.FindFirst("oid")?.Value, out var user)
+                    && user == allowedUser))
             .AddPolicy(KeyPolicy, policy => policy.AddAuthenticationSchemes(KeyScheme).RequireAuthenticatedUser());
-        services.AddAntiforgery(options =>
-        {
-            options.HeaderName = "X-CSRF-Token";
-            options.SuppressReadingTokenFromFormBody = true;
-            options.Cookie.Name = "__Host-HomeEnergyCsrf";
-            options.Cookie.Path = "/";
-            options.Cookie.HttpOnly = true;
-            options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
-            options.Cookie.SameSite = SameSiteMode.Strict;
-        });
-
-        return enabled;
+        return browser;
     }
 
-    internal static void MapHomeEnergyAuth(this WebApplication app, bool enabled)
+    internal static void MapHomeEnergyAuth(this WebApplication app, BrowserAuthConfig? browser)
     {
         var auth = app.MapGroup("/api/auth");
-        auth.MapGet("/session", (HttpContext context, IAntiforgery antiforgery) =>
-        {
-            var signedIn = context.User.Identity?.IsAuthenticated == true;
-            return TypedResults.Ok(new SessionResponse(enabled && HomeEnergyTransport.IsHttps(context), signedIn,
-                signedIn && context.User.IsInRole(AdminRole),
-                signedIn ? antiforgery.GetAndStoreTokens(context).RequestToken : null));
-        }).WithSummary("Get the current browser session and its request token.");
-
-        auth.MapGet("/login", (HttpContext context) => enabled && HomeEnergyTransport.IsHttps(context)
-            ? Results.Challenge(new AuthenticationProperties { RedirectUri = "/" }, [OpenIdConnectDefaults.AuthenticationScheme])
-            : Results.Problem(statusCode: StatusCodes.Status403Forbidden, title: "Entra sign-in is unavailable on this connection."))
-            .WithSummary("Start Microsoft Entra sign-in over HTTPS.");
-
-        auth.MapPost("/logout", async (HttpContext context) =>
-        {
-            await context.SignOutAsync(SessionScheme);
-            return TypedResults.NoContent();
-        }).RequireAuthorization().AddEndpointFilter(ValidateAntiforgeryAsync)
-            .WithSummary("End the local browser session.");
-    }
-
-    internal static async ValueTask<object?> ValidateAntiforgeryAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
-    {
-        var antiforgery = context.HttpContext.RequestServices.GetRequiredService<IAntiforgery>();
-        try
-        {
-            await antiforgery.ValidateRequestAsync(context.HttpContext);
-        }
-        catch (AntiforgeryValidationException)
-        {
-            return TypedResults.Problem(statusCode: StatusCodes.Status400BadRequest, title: "The request token is missing or invalid.");
-        }
-
-        return await next(context);
+        auth.MapGet("/config", (HttpContext context) =>
+            browser is not null && HomeEnergyTransport.AllowsAuthentication(context, app.Configuration)
+                ? Results.Ok(browser)
+                : Results.NoContent())
+            .WithSummary("Get the public SPA configuration when sign-in is enabled.");
+        auth.MapGet("/session", () => TypedResults.NoContent())
+            .RequireAuthorization(AdminPolicy)
+            .WithSummary("Verify that the current delegated access token grants administrator access.");
     }
 }
 
-/// <summary>Describes the browser session without exposing identity tokens.</summary>
-internal sealed record SessionResponse(bool SignInAvailable, bool SignedIn, bool IsAdmin, string? CsrfToken);
+/// <summary>Public deployment settings used to request a delegated API token.</summary>
+internal sealed record BrowserAuthConfig(Guid TenantId, Guid ClientId, Guid ApiClientId, string Scope);

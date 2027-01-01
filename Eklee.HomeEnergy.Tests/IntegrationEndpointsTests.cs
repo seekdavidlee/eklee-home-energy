@@ -3,13 +3,10 @@ namespace Eklee.HomeEnergy.Tests;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
-using Microsoft.AspNetCore.Authentication;
-using Microsoft.AspNetCore.Authentication.Cookies;
-using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
@@ -18,8 +15,9 @@ using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+using Microsoft.IdentityModel.Tokens;
 using Xunit;
 
 /// <summary>Exercises the real endpoint, transport, authorization, and persistence configuration.</summary>
@@ -28,6 +26,11 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
     private const string KeysPath = "/api/admin/integration-keys";
     private const string SettingsPath = "/api/admin/settings";
     private const string StatusPath = "/api/integration/status";
+    private const string Tenant = "11111111-1111-1111-1111-111111111111";
+    private const string Spa = "22222222-2222-2222-2222-222222222222";
+    private const string Audience = "33333333-3333-3333-3333-333333333333";
+    private const string AdminObjectId = "55555555-5555-5555-5555-555555555555";
+    private const string Issuer = $"https://login.microsoftonline.com/{Tenant}/v2.0";
 
     private readonly X509Certificate2 _certificate;
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("home-energy-tests-");
@@ -45,7 +48,6 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         File.WriteAllBytes(path, generated.Export(X509ContentType.Pfx, "test-password"));
         _certificate = X509CertificateLoader.LoadPkcs12FromFile(path, "test-password");
         File.WriteAllText(Path.Combine(_root.FullName, "password"), "test-password");
-        File.WriteAllText(Path.Combine(_root.FullName, "entra-secret"), "unused-test-secret");
     }
 
     /// <inheritdoc/>
@@ -64,7 +66,6 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         using var admin = CreateClient(app, isAdmin: true);
         using var anonymous = CreateClient(app);
         using var plainHttp = CreateClient(app, https: false);
-        await AddCsrfTokenAsync(admin);
 
         using var createResponse = await admin.PostAsJsonAsync(KeysPath, new { name = "Home dashboard" });
         Assert.Equal(HttpStatusCode.Created, createResponse.StatusCode);
@@ -102,33 +103,33 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         Assert.Equal(SHA256.HashData(System.Text.Encoding.ASCII.GetBytes(key)), Assert.IsType<byte[]>(await sql.ExecuteScalarAsync()));
     }
 
-    /// <summary>Checks authorization and CSRF independently of client navigation.</summary>
+    /// <summary>Checks delegated authorization independently of client navigation.</summary>
     [Fact]
-    public async Task GivenNonAdminOrMissingRequestToken_WhenManagingSettings_RequestsAreDenied()
+    public async Task GivenNonAdminOrMissingAccessToken_WhenManagingSettings_RequestsAreDenied()
     {
         await using var app = Start(Path.Combine(_root.FullName, "data"));
         using var user = CreateClient(app, isAdmin: false);
         using var admin = CreateClient(app, isAdmin: true);
         using var signedOut = CreateClient(app);
         using var publicClient = CreateClient(app, https: false);
-        await AddCsrfTokenAsync(user);
 
         using var health = await publicClient.GetAsync("/api/health");
         Assert.Equal(HttpStatusCode.OK, health.StatusCode);
         Assert.Equal("{\"status\":\"ok\"}", await health.Content.ReadAsStringAsync());
-        Assert.Equal(HttpStatusCode.Forbidden, (await publicClient.GetAsync("/api/auth/login")).StatusCode);
-        using var challenge = await signedOut.GetAsync("/api/auth/login");
-        Assert.Equal(HttpStatusCode.Redirect, challenge.StatusCode);
-        Assert.Equal("login.microsoftonline.com", challenge.Headers.Location?.Host);
-        Assert.Contains("code_challenge_method=S256", challenge.Headers.Location?.Query);
-        Assert.Contains(Uri.EscapeDataString(new Uri(signedOut.BaseAddress!, "signin-oidc").AbsoluteUri), challenge.Headers.Location?.Query);
+        Assert.Equal(HttpStatusCode.NoContent, (await publicClient.GetAsync("/api/auth/config")).StatusCode);
+        using var config = await signedOut.GetAsync("/api/auth/config");
+        var configBody = await ReadJsonAsync(config);
+        Assert.Equal($"api://{Audience}/access_as_user", configBody.GetProperty("scope").GetString());
+        Assert.DoesNotContain(AdminObjectId, configBody.GetRawText());
+        Assert.Equal(HttpStatusCode.Unauthorized, (await signedOut.GetAsync("/api/auth/session")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await user.GetAsync("/api/auth/session")).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await admin.GetAsync("/api/auth/session")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await user.GetAsync(SettingsPath)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await user.PutAsJsonAsync(SettingsPath, new { timeZone = "UTC" })).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await user.GetAsync(KeysPath)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await user.PostAsJsonAsync(KeysPath, new { name = "Denied" })).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await user.DeleteAsync($"{KeysPath}/{Guid.NewGuid()}")).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PostAsJsonAsync(KeysPath, new { name = "No CSRF token" })).StatusCode);
-        await AddCsrfTokenAsync(admin);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await signedOut.PostAsJsonAsync(KeysPath, new { name = "No access token" })).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await admin.PutAsJsonAsync(SettingsPath, new { timeZone = "Mars/Olympus" })).StatusCode);
         using var openApi = await publicClient.GetAsync("/openapi/v1.json");
         var paths = (await ReadJsonAsync(openApi)).GetProperty("paths");
@@ -136,35 +137,61 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         Assert.True(paths.TryGetProperty(KeysPath, out _));
     }
 
-    /// <summary>Accepts forwarded HTTPS only from the configured socket peer.</summary>
+    /// <summary>Rejects signed tokens that belong to another client, tenant, audience, or grant.</summary>
     [Theory]
-    [InlineData("127.0.0.1", "https", true)]
-    [InlineData("127.0.0.2", "https", false)]
-    [InlineData("127.0.0.1", "http", false)]
-    [InlineData("127.0.0.1", "https, https", false)]
-    public async Task GivenProxyConfiguration_WhenUsingHttp_OnlyTrustedHttpsEnablesAuthentication(
-        string proxyAddress, string forwardedScheme, bool secure)
+    [InlineData("tid", "44444444-4444-4444-4444-444444444444")]
+    [InlineData("azp", "44444444-4444-4444-4444-444444444444")]
+    [InlineData("aud", "44444444-4444-4444-4444-444444444444")]
+    [InlineData("scp", null)]
+    [InlineData("scp", "other_scope")]
+    public async Task GivenIneligibleAdminToken_WhenManagingSettings_TheApiRejectsIt(string claim, string? value)
     {
-        await using var app = Start(Path.Combine(_root.FullName, "data"), proxyAddress: proxyAddress);
+        await using var app = Start(Path.Combine(_root.FullName, "data"));
+        using var client = CreateClient(app);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", CreateTestToken(
+            Guid.Parse(AdminObjectId), claim, value));
+        using var response = await client.GetAsync(SettingsPath);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    /// <summary>Requires the Entra user object ID; the subject claim alone does not grant access.</summary>
+    [Theory]
+    [InlineData("44444444-4444-4444-4444-444444444444")]
+    [InlineData(null)]
+    public async Task GivenTokenWithExpectedSubjectButWrongObjectId_WhenManagingSettings_AccessIsForbidden(string? objectId)
+    {
+        await using var app = Start(Path.Combine(_root.FullName, "data"));
+        using var client = CreateClient(app);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", CreateTestToken(Guid.Parse(AdminObjectId), "oid", objectId));
+        using var response = await client.GetAsync(SettingsPath);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    /// <summary>Allows HTTP authentication only when the operator enables the private upstream.</summary>
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(false, "https")]
+    public async Task GivenTransportConfiguration_WhenUsingHttp_OnlyPrivateUpstreamEnablesAuthentication(
+        bool privateHttpUpstream, string? forwardedScheme)
+    {
+        await using var app = Start(Path.Combine(_root.FullName, "data"), privateHttpUpstream: privateHttpUpstream);
         using var admin = CreateClient(app, isAdmin: true);
-        await AddCsrfTokenAsync(admin);
         using var created = await admin.PostAsJsonAsync(KeysPath, new { name = "Proxy test" });
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var key = (await ReadJsonAsync(created)).GetProperty("key").GetString()!;
         using var upstream = CreateClient(app, https: false);
-        upstream.DefaultRequestHeaders.Add("X-Forwarded-Proto", forwardedScheme);
-        upstream.DefaultRequestHeaders.Add("X-Forwarded-Host", "ignored.example.com");
-
-        using var challenge = await upstream.GetAsync("/api/auth/login");
-        Assert.Equal(secure ? HttpStatusCode.Redirect : HttpStatusCode.Forbidden, challenge.StatusCode);
-        if (secure)
+        if (forwardedScheme is not null)
         {
-            var callback = new UriBuilder(upstream.BaseAddress!) { Scheme = "https", Path = "/signin-oidc" };
-            Assert.Contains(Uri.EscapeDataString(callback.Uri.AbsoluteUri), challenge.Headers.Location?.Query);
+            upstream.DefaultRequestHeaders.Add("X-Forwarded-Proto", forwardedScheme);
         }
+        using var config = await upstream.GetAsync("/api/auth/config");
+        Assert.Equal(privateHttpUpstream ? HttpStatusCode.OK : HttpStatusCode.NoContent, config.StatusCode);
 
-        Assert.Equal(secure ? HttpStatusCode.OK : HttpStatusCode.Unauthorized,
+        Assert.Equal(privateHttpUpstream ? HttpStatusCode.OK : HttpStatusCode.Unauthorized,
             await SendKeyAsync(upstream, key, StatusPath));
+        upstream.DefaultRequestHeaders.Authorization = admin.DefaultRequestHeaders.Authorization;
+        using var session = await upstream.GetAsync("/api/auth/session");
+        Assert.Equal(privateHttpUpstream ? HttpStatusCode.NoContent : HttpStatusCode.Unauthorized, session.StatusCode);
     }
 
     /// <summary>Reopens a restored copy rather than reusing the original data directory.</summary>
@@ -179,7 +206,6 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         await using (var app = Start(data))
         {
             using var admin = CreateClient(app, isAdmin: true);
-            await AddCsrfTokenAsync(admin);
             using var initial = await admin.GetAsync(SettingsPath);
             var defaults = await ReadJsonAsync(initial);
             Assert.Equal("UTC", defaults.GetProperty("timeZone").GetString());
@@ -208,7 +234,6 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         {
             using var admin = CreateClient(app, isAdmin: true);
             using var anonymous = CreateClient(app);
-            await AddCsrfTokenAsync(admin);
             using var response = await admin.GetAsync(SettingsPath);
             var settings = await ReadJsonAsync(response);
             Assert.Equal("America/Chicago", settings.GetProperty("timeZone").GetString());
@@ -221,20 +246,21 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         }
     }
 
-    private WebApplicationFactory<Program> Start(string storagePath, string? webRoot = null, string? proxyAddress = null)
+    private WebApplicationFactory<Program> Start(string storagePath, string? webRoot = null, bool privateHttpUpstream = false)
     {
         var settings = new Dictionary<string, string?>
         {
             ["Storage:Directory"] = storagePath,
             ["Storage:ProtectionCertificatePath"] = Path.Combine(_root.FullName, "protection.pfx"),
             ["Storage:ProtectionCertificatePasswordFile"] = Path.Combine(_root.FullName, "password"),
-            ["Entra:TenantId"] = "11111111-1111-1111-1111-111111111111",
-            ["Entra:ClientId"] = "22222222-2222-2222-2222-222222222222",
-            ["Entra:ClientSecretFile"] = Path.Combine(_root.FullName, "entra-secret"),
+            ["Entra:TenantId"] = Tenant,
+            ["Entra:ClientId"] = Spa,
+            ["Entra:ApiClientId"] = Audience,
+            ["Entra:AllowedUserObjectId"] = AdminObjectId,
         };
-        if (proxyAddress is not null)
+        if (privateHttpUpstream)
         {
-            settings["ReverseProxy:TrustedAddress"] = proxyAddress;
+            settings["ReverseProxy:PrivateHttpUpstream"] = "true";
         }
 
         var app = new HomeEnergyFactory(settings).WithWebHostBuilder(builder =>
@@ -245,10 +271,11 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
                 builder.UseWebRoot(webRoot);
             }
             builder.ConfigureServices(services =>
-                services.Configure<OpenIdConnectOptions>(OpenIdConnectDefaults.AuthenticationScheme, options =>
+                services.Configure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
                     options.Configuration = new OpenIdConnectConfiguration
                     {
-                        AuthorizationEndpoint = "https://login.microsoftonline.com/11111111-1111-1111-1111-111111111111/oauth2/v2.0/authorize",
+                        Issuer = Issuer,
+                        SigningKeys = { new X509SecurityKey(_certificate) },
                     }));
         });
         app.UseKestrel(options =>
@@ -274,34 +301,51 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
 
         if (isAdmin is not null)
         {
-            // Model a completed OIDC sign-in without contacting a tenant or bypassing the real cookie handler.
-            var (name, value) = CreateSessionCookie(app, Guid.NewGuid(), isAdmin.Value);
-            client.DefaultRequestHeaders.Add("Cookie", $"{name}={value}");
+            var subject = isAdmin.Value ? Guid.Parse(AdminObjectId) : Guid.NewGuid();
+            client.DefaultRequestHeaders.Authorization = new("Bearer", CreateTestToken(subject));
         }
 
         return client;
     }
 
-    private static (string Name, string Value) CreateSessionCookie(WebApplicationFactory<Program> app, Guid subject, bool isAdmin)
+    private string CreateTestToken(Guid subject, string? claim = null, string? value = null,
+        string? nonce = null)
     {
-        var options = app.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>().Get("Cookies");
-        var identity = new ClaimsIdentity([new Claim("sub", subject.ToString("D"))], "Cookies", "name", "roles");
-        if (isAdmin)
+        var claims = new Dictionary<string, object>
         {
-            identity.AddClaim(new Claim("roles", "HomeEnergy.Admin"));
+            ["sub"] = subject.ToString("D"),
+            ["oid"] = subject.ToString("D"),
+            ["tid"] = Tenant,
+        };
+        if (nonce is null)
+        {
+            claims["scp"] = "access_as_user";
+            claims["azp"] = Spa;
+        }
+        else
+        {
+            claims["nonce"] = nonce;
+        }
+        if (claim is not null && claim != "aud")
+        {
+            if (value is null)
+            {
+                claims.Remove(claim);
+            }
+            else
+            {
+                claims[claim] = value;
+            }
         }
 
-        var properties = new AuthenticationProperties { ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(10) };
-        return (options.Cookie.Name!, options.TicketDataFormat.Protect(new AuthenticationTicket(new ClaimsPrincipal(identity), properties, "Cookies")));
-    }
-
-    private static async Task AddCsrfTokenAsync(HttpClient client)
-    {
-        using var response = await client.GetAsync("/api/auth/session");
-        var session = await ReadJsonAsync(response);
-        Assert.True(session.GetProperty("signInAvailable").GetBoolean(), "The HTTPS host must load its Entra configuration.");
-        Assert.True(session.GetProperty("signedIn").GetBoolean());
-        client.DefaultRequestHeaders.Add("X-CSRF-Token", session.GetProperty("csrfToken").GetString());
+        return new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
+        {
+            Claims = claims,
+            Issuer = Issuer,
+            Audience = claim == "aud" ? value : nonce is null ? Audience : Spa,
+            Expires = DateTime.UtcNow.AddMinutes(10),
+            SigningCredentials = new SigningCredentials(new X509SecurityKey(_certificate), SecurityAlgorithms.RsaSha256),
+        });
     }
 
     private static async Task<HttpStatusCode> SendKeyAsync(HttpClient client, string key, string path, bool pretendHttps = false)

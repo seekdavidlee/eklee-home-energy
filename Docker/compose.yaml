@@ -2,25 +2,23 @@ name: home-energy-preview
 
 services:
   branch:
-    image: ${PREVIEW_IMAGE:-ghcr.io/seekdavidlee/eklee-home-energy:preview-branch}
+    image: ${PREVIEW_BRANCH_IMAGE:-ghcr.io/seekdavidlee/eklee-home-energy:preview-branch}
     restart: unless-stopped
-    networks:
-      caddy:
-        aliases:
-          - home-energy-preview-branch
+    ports: ['127.0.0.1:18084:8080']
     environment:
       ASPNETCORE_HTTP_PORTS: "8080"
-      AllowedHosts: ${PREVIEW_DOMAIN:?Set PREVIEW_DOMAIN}
-      ReverseProxy__TrustedAddress: ${PREVIEW_CADDY_IP:?Set PREVIEW_CADDY_IP}
-      Entra__TenantId: ${PREVIEW_TENANT_ID:?Set PREVIEW_TENANT_ID}
-      Entra__ClientId: ${PREVIEW_CLIENT_ID:?Set PREVIEW_CLIENT_ID}
-      Entra__ClientSecretFile: /run/home-energy/entra-client-secret
+      AllowedHosts: ${PREVIEW_BRANCH_DOMAIN:?Set PREVIEW_BRANCH_DOMAIN in domains.env}
+      ReverseProxy__PrivateHttpUpstream: "true"
+      Entra__TenantId: ${PREVIEW_BRANCH_TENANT_ID:?Set PREVIEW_BRANCH_TENANT_ID in entra.env}
+      Entra__ClientId: ${PREVIEW_BRANCH_SPA_CLIENT_ID:?Set PREVIEW_BRANCH_SPA_CLIENT_ID in entra.env}
+      Entra__ApiClientId: ${PREVIEW_BRANCH_API_CLIENT_ID:?Set PREVIEW_BRANCH_API_CLIENT_ID in entra.env}
+      Entra__AllowedUserObjectId: ${PREVIEW_BRANCH_ADMIN_OBJECT_ID:?Set PREVIEW_BRANCH_ADMIN_OBJECT_ID in entra.env}
       Storage__ProtectionCertificatePath: /run/home-energy/protection.pfx
       Storage__ProtectionCertificatePasswordFile: /run/home-energy/protection-password
     volumes:
-      - preview-data:/data
+      - ${PREVIEW_BRANCH_DATA_DIR:-preview-data}:/data
       - type: bind
-        source: ${PREVIEW_SECRETS_DIR:?Set PREVIEW_SECRETS_DIR}
+        source: ./protection
         target: /run/home-energy
         read_only: true
         bind:
@@ -36,8 +34,3 @@ services:
 
 volumes:
   preview-data:
-
-networks:
-  caddy:
-    external: true
-    name: ${PREVIEW_PROXY_NETWORK:?Set PREVIEW_PROXY_NETWORK}

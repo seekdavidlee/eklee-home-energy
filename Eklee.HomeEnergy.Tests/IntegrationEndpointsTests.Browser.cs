@@ -1,5 +1,7 @@
 namespace Eklee.HomeEnergy.Tests;
 
+using System.Text.Json;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Protocols;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
@@ -14,12 +16,17 @@ public sealed partial class IntegrationEndpointsTests
     [BrowserFact]
     public async Task GivenAdminSession_WhenKeyIsCreatedInChromium_OnlyMetadataSurvivesReload()
     {
-        var subject = Environment.GetEnvironmentVariable("HOME_ENERGY_E2E") switch
+        switch (Environment.GetEnvironmentVariable("HOME_ENERGY_E2E"))
         {
-            "local" => Guid.NewGuid(),
-            "entra" => await ValidateWorkloadIdentityAsync(),
-            _ => throw new InvalidOperationException("HOME_ENERGY_E2E must be local or entra."),
-        };
+            case "local":
+                break;
+            case "entra":
+                await ValidateWorkloadIdentityAsync();
+                break;
+            default:
+                throw new InvalidOperationException("HOME_ENERGY_E2E must be local or entra.");
+        }
+        var subject = Guid.Parse(AdminObjectId);
         var webRoot = RequireEnvironment("E2E_WEB_ROOT");
         Assert.True(File.Exists(Path.Combine(webRoot, "index.html")), "Build the UI before running the Chromium test.");
         await using var app = Start(Path.Combine(_root.FullName, "browser-data"), Path.GetFullPath(webRoot));
@@ -33,24 +40,76 @@ public sealed partial class IntegrationEndpointsTests
             BaseURL = origin,
             IgnoreHTTPSErrors = true,
         });
-        await context.RouteAsync("**/*", route =>
-            new Uri(route.Request.Url).GetLeftPart(UriPartial.Authority) == origin
-                ? route.ContinueAsync()
-                : route.AbortAsync());
+        string? nonce = null;
+        var authorize = $"https://login.microsoftonline.com/{Tenant}/oauth2/v2.0/authorize";
+        var token = $"https://login.microsoftonline.com/{Tenant}/oauth2/v2.0/token";
+        var cors = new Dictionary<string, string>
+        {
+            ["Access-Control-Allow-Origin"] = origin,
+            ["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS",
+            ["Access-Control-Allow-Headers"] = "*",
+        };
+        await context.RouteAsync("**/*", async route =>
+        {
+            var url = new Uri(route.Request.Url);
+            if (url.GetLeftPart(UriPartial.Authority) == origin)
+            {
+                await route.ContinueAsync();
+            }
+            else if (url.Host == "login.microsoftonline.com" && route.Request.Method == "OPTIONS")
+            {
+                await route.FulfillAsync(new() { Status = 204, Headers = cors });
+            }
+            else if (url.AbsolutePath == $"/{Tenant}/v2.0/.well-known/openid-configuration"
+                && url.Host == "login.microsoftonline.com")
+            {
+                await route.FulfillAsync(new() { Headers = cors, Json = new
+                {
+                    issuer = Issuer,
+                    authorization_endpoint = authorize,
+                    token_endpoint = token,
+                    end_session_endpoint = $"{Issuer}/logout",
+                } });
+            }
+            else if (url.GetLeftPart(UriPartial.Path) == authorize)
+            {
+                var query = QueryHelpers.ParseQuery(url.Query);
+                nonce = query["nonce"].ToString();
+                Assert.NotEmpty(nonce);
+                Assert.Equal("S256", query["code_challenge_method"].ToString());
+                Assert.Contains($"api://{Audience}/access_as_user", query["scope"].ToString());
+                Assert.Equal($"{origin}/", query["redirect_uri"].ToString());
+                await route.FulfillAsync(new() { Status = 302, Headers = new Dictionary<string, string>
+                {
+                    ["Location"] = $"{origin}/#code=test-auth-code&state={Uri.EscapeDataString(query["state"].ToString())}",
+                } });
+            }
+            else if (url.GetLeftPart(UriPartial.Path) == token && nonce is not null)
+            {
+                Assert.Contains("code=test-auth-code", route.Request.PostData);
+                Assert.Contains("code_verifier=", route.Request.PostData);
+                await route.FulfillAsync(new() { Headers = cors, Json = new
+                {
+                    token_type = "Bearer",
+                    scope = $"api://{Audience}/access_as_user",
+                    expires_in = 600,
+                    ext_expires_in = 600,
+                    access_token = CreateTestToken(subject),
+                    id_token = CreateTestToken(subject, nonce: nonce),
+                    client_info = Base64UrlEncoder.Encode(JsonSerializer.Serialize(new { uid = subject, utid = Tenant })),
+                } });
+            }
+            else
+            {
+                await route.AbortAsync();
+            }
+        });
         var page = await context.NewPageAsync();
         await page.GotoAsync("/?settings=integrations");
         await Expect(page.GetByText("Administrator sign-in is required to view integrations.")).ToBeVisibleAsync();
 
-        var (name, value) = CreateSessionCookie(app, subject, isAdmin: true);
-        await context.AddCookiesAsync([new Cookie
-        {
-            Name = name,
-            Value = value,
-            Url = origin,
-            HttpOnly = true,
-            Secure = true,
-            SameSite = SameSiteAttribute.Strict,
-        }]);
+        await page.GetByRole(AriaRole.Button, new() { Name = "Sign in with Microsoft" }).ClickAsync();
+        await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Sign out" })).ToBeVisibleAsync();
         await page.GotoAsync("/");
         await Expect(page.GetByText("API connected", new() { Exact = true })).ToBeVisibleAsync();
         await page.GetByRole(AriaRole.Link, new() { Name = "Settings > Integrations" }).ClickAsync();
@@ -63,10 +122,10 @@ public sealed partial class IntegrationEndpointsTests
         await Expect(page.GetByText("Chromium integration", new() { Exact = true })).ToBeVisibleAsync();
         await Expect(page.GetByLabel("Full key")).ToHaveCountAsync(0);
         await page.GetByRole(AriaRole.Button, new() { Name = "Sign out" }).ClickAsync();
-        await Expect(page.GetByRole(AriaRole.Link, new() { Name = "Sign in with Microsoft" })).ToBeVisibleAsync();
+        await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Sign in with Microsoft" })).ToBeVisibleAsync();
     }
 
-    private static async Task<Guid> ValidateWorkloadIdentityAsync()
+    private static async Task ValidateWorkloadIdentityAsync()
     {
         var tenant = Guid.Parse(RequireEnvironment("E2E_TENANT_ID"));
         var audience = Guid.Parse(RequireEnvironment("E2E_API_CLIENT_ID"));
@@ -94,7 +153,6 @@ public sealed partial class IntegrationEndpointsTests
         Assert.Equal(principal, Guid.Parse(identity.FindFirst("oid")?.Value ?? string.Empty));
         Assert.False(identity.HasClaim(claim => claim.Type == "scp"), "The test requires an app-only token.");
         Assert.True(identity.HasClaim("roles", "HomeEnergy.Ci"), "The workload does not have the HomeEnergy.Ci app role.");
-        return principal;
     }
 
     private static string RequireEnvironment(string name) =>

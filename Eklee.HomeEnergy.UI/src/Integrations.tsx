@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import type { AdminFetch } from './auth';
 
 type KeyMetadata = { id: string; name: string; prefix: string; createdAt: string; revoked: boolean };
 type Settings = { timeZone: string; providerSecretConfigured: boolean };
@@ -15,7 +16,7 @@ async function requireSuccess(response: Response) {
 }
 
 /** Manages settings for an administrator without persisting or redisplaying credentials. */
-export function Integrations({ csrfToken }: { csrfToken: string }) {
+export function Integrations({ adminFetch }: { adminFetch: AdminFetch }) {
   const [settings, setSettings] = useState<Settings>();
   const [keys, setKeys] = useState<KeyMetadata[]>([]);
   const [created, setCreated] = useState<CreatedKey>();
@@ -28,8 +29,8 @@ export function Integrations({ csrfToken }: { csrfToken: string }) {
     async function load() {
       try {
         const [settingsResponse, keysResponse] = await Promise.all([
-          fetch('/api/admin/settings', { signal: abort.signal }).then(requireSuccess),
-          fetch('/api/admin/integration-keys', { signal: abort.signal }).then(requireSuccess),
+          adminFetch('/api/admin/settings', { signal: abort.signal }).then(requireSuccess),
+          adminFetch('/api/admin/integration-keys', { signal: abort.signal }).then(requireSuccess),
         ]);
         const settingsData: Settings = await settingsResponse.json();
         const keysData: KeyMetadata[] = await keysResponse.json();
@@ -45,7 +46,7 @@ export function Integrations({ csrfToken }: { csrfToken: string }) {
     }
     void load();
     return () => abort.abort();
-  }, []);
+  }, [adminFetch]);
 
   async function mutate(action: () => Promise<void>) {
     setBusy(true);
@@ -76,9 +77,9 @@ export function Integrations({ csrfToken }: { csrfToken: string }) {
     }
     event.currentTarget.reset();
     await mutate(async () => {
-      const response = await fetch('/api/admin/settings', {
+      const response = await adminFetch('/api/admin/settings', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ timeZone, providerSecret: clear ? '' : secret || null }),
       });
       if (response.status === 400) {
@@ -99,9 +100,9 @@ export function Integrations({ csrfToken }: { csrfToken: string }) {
       return;
     }
     await mutate(async () => {
-      const response = await requireSuccess(await fetch('/api/admin/integration-keys', {
+      const response = await requireSuccess(await adminFetch('/api/admin/integration-keys', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name }),
       }));
       const issued: CreatedKey = await response.json();
@@ -116,9 +117,8 @@ export function Integrations({ csrfToken }: { csrfToken: string }) {
       return;
     }
     await mutate(async () => {
-      await requireSuccess(await fetch(`/api/admin/integration-keys/${key.id}`, {
+      await requireSuccess(await adminFetch(`/api/admin/integration-keys/${key.id}`, {
         method: 'DELETE',
-        headers: { 'X-CSRF-Token': csrfToken },
       }));
       setKeys(previous => previous.map(item => item.id === key.id ? { ...item, revoked: true } : item));
       setNotice('Key revoked.');
