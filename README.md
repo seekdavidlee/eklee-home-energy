@@ -202,8 +202,9 @@ As the administrator, select **HVAC runtime reports** (`/hvac-runtime-reports`)
 in the top navigation between **Dashboard** and **Settings**.
 Pick a date and view that day's hourly buckets, its Monday-start week, or its
 calendar month. The report defaults to today's date in the home time zone.
-Skipped daylight-saving hours are omitted; repeated hours show their UTC
-offsets. A skipped calendar date has no buckets. To set the home time zone,
+Skipped daylight-saving hours are omitted, and repeated hours show their UTC
+offsets. Clock changes can create partial hours; a skipped calendar date has
+no buckets. To set the home time zone,
 set `Thermostats__HomeTimeZone` on the
 service to a time-zone ID such as `America/Chicago` and restart. If omitted,
 the service uses its host time zone (typically UTC in a container).
@@ -212,7 +213,8 @@ Use the thermostat checkboxes to compare estimated heating, cooling, and idle
 minutes. Runtime bars show known activity as a fraction of each bucket's
 elapsed time. No coverage means no bounded interval was recorded; a zero for
 one activity in a covered bucket means none of the known time was assigned to
-it. Gaps stay unknown: only consecutive readings with known activity at both
+it. Positive runtimes below 0.01 minutes display as `<0.01 min`.
+Gaps stay unknown: only consecutive readings with known activity at both
 ends and no more than five minutes and 30 seconds apart contribute. Estimates
 use the earlier reading's activity and split it at bucket boundaries. They
 are not metered energy or billed cost.

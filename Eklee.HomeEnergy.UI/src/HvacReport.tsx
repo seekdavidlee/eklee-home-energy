@@ -162,7 +162,11 @@ export function HvacReport({ adminFetch }: { adminFetch: AdminFetch }) {
 }
 
 function runtimeText(runtime: Runtime) {
-  return activities.map(({ key, label }) => `${label} ${number.format(runtime[key])} min`).join(' · ');
+  return activities.map(({ key, label }) => {
+    const minutes = runtime[key];
+    const display = minutes > 0 && minutes < 0.01 ? `<${number.format(0.01)}` : number.format(minutes);
+    return `${label} ${display} min`;
+  }).join(' · ');
 }
 
 function Temperature({ value, low, high }: { value: number | null | undefined; low: number; high: number }) {

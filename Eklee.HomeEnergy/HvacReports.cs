@@ -20,17 +20,20 @@ internal sealed record HvacReportResponse(DateOnly Date, string TimeZone, HvacBu
 
 internal sealed class HvacReportWindow
 {
-    private readonly DateTimeOffset[] _boundaries;
-
-    private HvacReportWindow(DateTimeOffset[] boundaries, HvacBucketResponse[] buckets)
+    private HvacReportWindow(Segment[] segments, HvacBucketResponse[] buckets, DateTimeOffset emptyBoundary)
     {
-        _boundaries = boundaries;
+        Segments = segments;
         Buckets = buckets;
+        Start = segments.Length == 0 ? emptyBoundary : segments[0].Start;
+        End = segments.Length == 0 ? emptyBoundary : segments[^1].End;
     }
 
-    internal DateTimeOffset Start => _boundaries[0];
-    internal DateTimeOffset End => _boundaries[^1];
+    internal readonly record struct Segment(DateTimeOffset Start, DateTimeOffset End, int Bucket);
+
+    internal DateTimeOffset Start { get; }
+    internal DateTimeOffset End { get; }
     internal HvacBucketResponse[] Buckets { get; }
+    internal Segment[] Segments { get; }
 
     internal static HvacReportWindow Create(DateOnly date, HvacPeriod period, TimeZoneInfo zone)
     {
@@ -46,68 +49,98 @@ internal sealed class HvacReportWindow
             HvacPeriod.Monthly => first.AddMonths(1),
             _ => first.AddDays(1),
         };
-        var end = StartOfDay(last);
-        List<DateTimeOffset> boundaries = [];
-        List<string> labels = [];
+        var localStart = first.ToDateTime(TimeOnly.MinValue);
+        var localEnd = last.ToDateTime(TimeOnly.MinValue);
+        var maxOffset = TimeSpan.FromHours(14);
+        var scanStart = new DateTimeOffset(localStart, maxOffset).ToUniversalTime();
+        var scanEnd = new DateTimeOffset(localEnd, -maxOffset).ToUniversalTime();
+        List<(DateTimeOffset Start, DateTimeOffset End, DateTimeOffset Local)> slices = [];
+        var runStart = scanStart;
+        var offset = zone.GetUtcOffset(runStart);
+        // System time-zone transitions are separated by more than one hour.
+        for (var probe = scanStart; probe < scanEnd;)
+        {
+            var next = probe.AddHours(1);
+            var nextOffset = zone.GetUtcOffset(next);
+            if (nextOffset != offset)
+            {
+                var transition = FindOffsetChange(probe, next, offset);
+                AddSlices(runStart, transition);
+                runStart = transition;
+                offset = nextOffset;
+            }
+            probe = next;
+        }
+        AddSlices(runStart, scanEnd);
+
         if (period == HvacPeriod.Daily)
         {
-            for (var hour = StartOfDay(first); hour < end; hour = hour.AddHours(1))
-            {
-                var local = TimeZoneInfo.ConvertTime(hour, zone);
-                boundaries.Add(hour);
-                var clockTime = local.DateTime;
-                var repeated = zone.IsAmbiguousTime(clockTime) &&
-                    zone.GetAmbiguousTimeOffsets(clockTime).All(offset => RoundTrips(clockTime, offset));
-                labels.Add(local.ToString(repeated ? "HH:mm zzz" : "HH:mm", CultureInfo.InvariantCulture));
-            }
+            var repeatedHours = slices.GroupBy(slice => slice.Local.Hour).Where(group => group.Count() > 1)
+                .Select(group => group.Key).ToHashSet();
+            return new(slices.Select((slice, i) => new Segment(slice.Start, slice.End, i)).ToArray(),
+                slices.Select(slice => new HvacBucketResponse(
+                    slice.Local.ToString(repeatedHours.Contains(slice.Local.Hour) ? "HH:mm zzz" : "HH:mm",
+                        CultureInfo.InvariantCulture), (slice.End - slice.Start).TotalMinutes)).ToArray(), scanStart);
         }
-        else
+
+        // A rollback across midnight can give one date multiple disjoint slices.
+        var days = slices.GroupBy(slice => slice.Local.Date).OrderBy(group => group.Key).ToArray();
+        var bucketByDay = days.Select((day, i) => (day.Key, Index: i)).ToDictionary(day => day.Key, day => day.Index);
+        return new(slices.Select(slice => new Segment(slice.Start, slice.End, bucketByDay[slice.Local.Date])).ToArray(),
+            days.Select(day => new HvacBucketResponse(day.Key.ToString("MMM d", CultureInfo.InvariantCulture),
+                day.Sum(slice => (slice.End - slice.Start).Ticks) / (double)TimeSpan.TicksPerMinute)).ToArray(), scanStart);
+
+        void AddSlices(DateTimeOffset from, DateTimeOffset to)
         {
-            for (var day = first; day < last; day = day.AddDays(1))
+            var firstAtOffset = new DateTimeOffset(localStart, offset);
+            var lastAtOffset = new DateTimeOffset(localEnd, offset);
+            var start = from > firstAtOffset ? from : firstAtOffset;
+            var end = to < lastAtOffset ? to : lastAtOffset;
+            while (start < end)
             {
-                var start = StartOfDay(day);
-                if (start >= StartOfDay(day.AddDays(1)))
-                    continue;
-                boundaries.Add(start);
-                labels.Add(day.ToString("MMM d", CultureInfo.InvariantCulture));
+                var local = start.ToOffset(offset);
+                var nextLocal = period == HvacPeriod.Daily
+                    ? local.Date.AddHours(local.Hour + 1)
+                    : local.Date.AddDays(1);
+                var next = new DateTimeOffset(nextLocal, offset);
+                if (next > end)
+                    next = end;
+                slices.Add((start, next, local));
+                start = next;
             }
         }
 
-        boundaries.Add(end);
-        return new([.. boundaries], labels.Select((label, i) =>
-            new HvacBucketResponse(label, (boundaries[i + 1] - boundaries[i]).TotalMinutes)).ToArray());
-
-        DateTimeOffset StartOfDay(DateOnly day)
+        DateTimeOffset FindOffsetChange(DateTimeOffset before, DateTimeOffset after, TimeSpan previousOffset)
         {
-            for (var local = day.ToDateTime(TimeOnly.MinValue); ; local = local.AddMinutes(1))
+            var low = before.UtcTicks;
+            var high = after.UtcTicks;
+            while (high - low > 1)
             {
-                if (zone.IsAmbiguousTime(local))
-                {
-                    foreach (var offset in zone.GetAmbiguousTimeOffsets(local).OrderDescending())
-                        if (RoundTrips(local, offset))
-                            return new DateTimeOffset(local, offset).ToUniversalTime();
-                }
+                var middle = low + (high - low) / 2;
+                if (zone.GetUtcOffset(new DateTimeOffset(middle, TimeSpan.Zero)) == previousOffset)
+                    low = middle;
                 else
-                {
-                    var offset = zone.GetUtcOffset(local);
-                    if (RoundTrips(local, offset))
-                        return new DateTimeOffset(local, offset).ToUniversalTime();
-                }
+                    high = middle;
             }
+            return new(high, TimeSpan.Zero);
         }
-
-        // IsInvalidTime can miss part of a skipped calendar day; a nonexistent time cannot round-trip.
-        bool RoundTrips(DateTime local, TimeSpan offset) =>
-            TimeZoneInfo.ConvertTime(new DateTimeOffset(local, offset), zone).DateTime == local;
     }
 
-    internal int FindBucket(DateTimeOffset time)
+    // Finds the first segment that could contain or follow this instant, including across gaps.
+    internal int FindSegment(DateTimeOffset time)
     {
-        var index = Array.BinarySearch(_boundaries, time);
-        return index < 0 ? ~index - 1 : index;
+        var low = 0;
+        var high = Segments.Length;
+        while (low < high)
+        {
+            var middle = low + (high - low) / 2;
+            if (Segments[middle].End <= time)
+                low = middle + 1;
+            else
+                high = middle;
+        }
+        return low;
     }
-
-    internal DateTimeOffset Boundary(int index) => _boundaries[index];
 }
 
 internal interface IHvacReports
@@ -135,9 +168,10 @@ internal sealed class HvacReports(HomeEnergyStore store) : IHvacReports
 
             if (row.Observed is not { } observed)
                 continue;
-            if (observed < window.End)
+            var segmentIndex = window.FindSegment(observed);
+            if (segmentIndex < window.Segments.Length && window.Segments[segmentIndex].Start <= observed)
             {
-                var bucket = window.FindBucket(observed);
+                var bucket = window.Segments[segmentIndex].Bucket;
                 if (row.IndoorCelsius is { } indoor)
                     device.Indoor[bucket].Add(indoor);
                 // Rows are time-ordered and devices in the same poll share one weather observation.
@@ -150,14 +184,13 @@ internal sealed class HvacReports(HomeEnergyStore store) : IHvacReports
 
             if (row.RuntimeStart is not { } start || row.RuntimeActivity is not { } activity)
                 continue;
-            if (start < window.Start)
-                start = window.Start;
-            for (var i = window.FindBucket(start); i < count && window.Boundary(i) < observed; i++)
+            for (var i = window.FindSegment(start); i < window.Segments.Length && window.Segments[i].Start < observed; i++)
             {
-                var from = start > window.Boundary(i) ? start : window.Boundary(i);
-                var to = observed < window.Boundary(i + 1) ? observed : window.Boundary(i + 1);
+                var segment = window.Segments[i];
+                var from = start > segment.Start ? start : segment.Start;
+                var to = observed < segment.End ? observed : segment.End;
                 var ticks = (to - from).Ticks;
-                device.Runtime[i].Add(activity, ticks);
+                device.Runtime[segment.Bucket].Add(activity, ticks);
                 device.Total.Add(activity, ticks);
             }
         }

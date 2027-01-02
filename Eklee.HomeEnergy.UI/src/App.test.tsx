@@ -114,7 +114,7 @@ test.each([
 });
 
 test('runtime reports compare selected thermostats and distinguish missing coverage from zero', async () => {
-  const runtime = { heating: 5, cooling: 0, idle: 0 };
+  const runtime = { heating: 5, cooling: 0, idle: 0.2 / 60 };
   const adminFetch = vi.fn((path: string) => {
     if (path === '/api/auth/session') return Promise.resolve(new Response(null, { status: 204 }));
     if (path === '/api/admin/thermostats/recent-readings') return Promise.resolve(Response.json({ enabled: false }));
@@ -146,11 +146,12 @@ test('runtime reports compare selected thermostats and distinguish missing cover
   const reportLink = within(nav).getByRole('link', { name: 'HVAC runtime reports' });
   fireEvent.click(reportLink);
   expect(reportLink.getAttribute('aria-current')).toBe('page');
-  expect(screen.getByRole('heading', { name: 'HVAC runtime reports', level: 1 })).toBeTruthy();
+  expect(await screen.findByRole('heading', { name: 'HVAC runtime reports', level: 1 })).toBeTruthy();
   expect(screen.queryByRole('heading', { name: 'Dashboard' })).toBeNull();
   const downstairs = await screen.findByRole('table', { name: 'Downstairs (TCC 1) runtime and temperature' });
   expect(screen.getByText('Home time zone: America/Chicago')).toBeTruthy();
-  expect(within(downstairs).getByText(/Cooling 0 min/)).toBeTruthy();
+  expect(within(downstairs).getByText(`Heating 5 min · Cooling 0 min · Idle <${new Intl.NumberFormat().format(0.01)} min`))
+    .toBeTruthy();
   expect(within(downstairs).getByText('No coverage')).toBeTruthy();
   expect(within(downstairs).getByText('0')).toBeTruthy();
   expect(within(downstairs).getAllByText('Unavailable')).toHaveLength(2);

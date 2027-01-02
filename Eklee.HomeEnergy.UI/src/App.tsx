@@ -10,8 +10,8 @@ import { Navigate, NavLink, Outlet, Route, Routes, useLocation, useMatch } from 
 import { version } from '../package.json';
 import { loadBrowserAuth } from './auth';
 import { Dashboard } from './Dashboard';
-import { HvacReport } from './HvacReport';
 
+const HvacReport = lazy(async () => ({ default: (await import('./HvacReport')).HvacReport }));
 const Integrations = lazy(async () => ({ default: (await import('./Integrations')).Integrations }));
 const Thermostats = lazy(async () => ({ default: (await import('./Thermostats')).Thermostats }));
 const integrationsPath = '/settings/integrations';
@@ -175,7 +175,11 @@ export function App() {
       <Route element={<AppLayout isAdmin={isAdmin === true} signingOut={interaction === 'signOut'} sessionError={sessionError}
         signOut={() => { void interact(session, 'signOut'); }} />}>
         <Route index element={<Dashboard adminFetch={session.adminFetch} isAdmin={isAdmin} />} />
-        <Route path={hvacReportPath} element={isAdmin ? <HvacReport adminFetch={session.adminFetch} /> : <Stack spacing={2}>
+        <Route path={hvacReportPath} element={isAdmin ? <SettingsBoundary section="HVAC runtime reports" key="hvac-report">
+          <Suspense fallback={<CircularProgress size={24} aria-label="Loading HVAC runtime report" />}>
+            <HvacReport adminFetch={session.adminFetch} />
+          </Suspense>
+        </SettingsBoundary> : <Stack spacing={2}>
           <Typography variant="h1">HVAC runtime reports</Typography>
           {isAdmin === undefined ? <CircularProgress size={24} aria-label="Checking administrator access" />
             : <Alert severity="warning">{hvacReportAccessMessage}</Alert>}

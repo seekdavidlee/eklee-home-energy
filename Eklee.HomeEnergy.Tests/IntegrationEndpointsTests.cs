@@ -431,6 +431,74 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         Assert.True((await ReadJsonAsync(openApi)).GetProperty("paths").TryGetProperty(path, out _));
     }
 
+    /// <summary>Verifies that a half-hour jump does not shift later buckets off the home clock.</summary>
+    [Fact]
+    public void GivenLordHoweClockChange_WhenReportingByHour_UsesPartialAndWholeLocalHours()
+    {
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("Australia/Lord_Howe");
+        var window = HvacReportWindow.Create(new DateOnly(2026, 10, 4), HvacPeriod.Daily, zone);
+        var sample = new DateTimeOffset(2026, 10, 3, 16, 15, 0, TimeSpan.Zero);
+
+        Assert.Equal(new HvacBucketResponse("02:30", 30), window.Buckets[2]);
+        Assert.Equal(new HvacBucketResponse("03:00", 60), window.Buckets[window.Segments[window.FindSegment(sample)].Bucket]);
+        Assert.Equal(23.5 * 60, window.Buckets.Sum(bucket => bucket.Minutes));
+    }
+
+    /// <summary>Verifies that runtime and temperatures follow the local date during a rollback across midnight.</summary>
+    [Fact]
+    public async Task GivenRollbackAcrossMidnight_WhenReporting_AggregatesEachSliceOnItsLocalDate()
+    {
+        const string path = "/api/admin/thermostats/runtime-report";
+        var data = Path.Combine(_root.FullName, "midnight-rollback");
+        await using var app = Start(data, privateHttpUpstream: true, reportZone: "America/St_Johns");
+        using var admin = CreateClient(app, isAdmin: true, https: false);
+        var connectionString = new SqliteConnectionStringBuilder { DataSource = Path.Combine(data, "home-energy.db") }.ToString();
+        await using var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            INSERT INTO hvac_devices (id, name, account_generation) VALUES (1, 'Downstairs', 1);
+            INSERT INTO hvac_readings (device_id, observed, temperature, unit, outdoor_celsius,
+                runtime_start, runtime_activity, account_generation) VALUES
+                (1, $midnight + 30000, 20, 'C', 5, $midnight - 30000, 1, 1),
+                (1, $midnight + 150000, 30, 'C', 10, $midnight + 30000, 1, 1);
+            """;
+        var midnight = new DateTimeOffset(2009, 11, 1, 2, 30, 0, TimeSpan.Zero);
+        command.Parameters.AddWithValue("$midnight", midnight.ToUnixTimeMilliseconds());
+        await command.ExecuteNonQueryAsync();
+
+        var daily = await admin.GetFromJsonAsync<HvacReportResponse>($"{path}?date=2009-11-01");
+        Assert.NotNull(daily);
+        Assert.Equal(new HvacBucketResponse("00:00 -02:30", 1), daily.Buckets[0]);
+        Assert.Equal(new HvacBucketResponse("00:00 -03:30", 60), daily.Buckets[1]);
+        Assert.Equal(new HvacRuntimeResponse(1, 0, 0), Assert.Single(daily.Devices).Total);
+        Assert.Null(daily.Devices[0].Runtime[1]);
+        Assert.Null(daily.Devices[0].IndoorCelsius[1]);
+        Assert.Null(daily.OutdoorCelsius[1]);
+        Assert.Equal(20d, daily.Devices[0].IndoorCelsius[0]);
+        Assert.Equal(5d, daily.OutdoorCelsius[0]);
+
+        var weekly = await admin.GetFromJsonAsync<HvacReportResponse>($"{path}?date=2009-11-01&period=weekly");
+        Assert.NotNull(weekly);
+        CheckDay(weekly, "Oct 31", 1499, 2, 30, 10);
+        CheckDay(weekly, "Nov 1", 1441, 1, 20, 5);
+        var monthly = await admin.GetFromJsonAsync<HvacReportResponse>($"{path}?date=2009-10-31&period=monthly");
+        Assert.NotNull(monthly);
+        CheckDay(monthly, "Oct 31", 1499, 2, 30, 10);
+        Assert.Equal(new HvacRuntimeResponse(2, 0, 0), Assert.Single(monthly.Devices).Total);
+
+        static void CheckDay(HvacReportResponse report, string label, double minutes, double heating, double indoor,
+            double outdoor)
+        {
+            var index = Array.IndexOf(report.Buckets, new HvacBucketResponse(label, minutes));
+            Assert.InRange(index, 0, report.Buckets.Length - 1);
+            var device = Assert.Single(report.Devices);
+            Assert.Equal(new HvacRuntimeResponse(heating, 0, 0), device.Runtime[index]);
+            Assert.Equal(indoor, device.IndoorCelsius[index]);
+            Assert.Equal(outdoor, report.OutdoorCelsius[index]);
+        }
+    }
+
     /// <summary>Verifies that a date-line change does not move report buckets into a nonexistent day.</summary>
     [ApiaDateLineFact]
     public async Task GivenSkippedCalendarDate_WhenDailyReportsRequested_DoesNotBorrowHours()
