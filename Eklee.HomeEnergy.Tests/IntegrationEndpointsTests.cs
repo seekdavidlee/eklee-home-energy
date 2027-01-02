@@ -244,6 +244,8 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         Assert.Equal("20270101184140", history.GetString(0));
         Assert.True(await history.ReadAsync());
         Assert.Equal("20270101210000", history.GetString(0));
+        Assert.True(await history.ReadAsync());
+        Assert.Equal("20270102030000", history.GetString(0));
         Assert.False(await history.ReadAsync());
     }
 
@@ -292,10 +294,12 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         await using var command = connection.CreateCommand();
         command.CommandText = """
             UPDATE thermostat_settings SET enabled = 1 WHERE id = 1;
-            INSERT INTO hvac_devices (id, name) VALUES (1, 'Downstairs'), (2, 'Upstairs'), (3, 'Workshop');
-            INSERT INTO hvac_readings (device_id, observed, temperature, unit) VALUES
-                (1, 1000, 69, 'F'), (1, 4000, 72, 'F'), (1, 2000, 70, 'F'), (1, 3000, 71, 'F'),
-                (2, 1000, 20, 'C'), (2, 3000, 22, 'C'), (2, 2000, 21, 'C'), (2, 4000, 23, 'C');
+            INSERT INTO hvac_devices (id, name, account_generation)
+                VALUES (1, 'Downstairs', 1), (2, 'Upstairs', 1), (3, 'Workshop', 1), (4, 'Archived', 0);
+            INSERT INTO hvac_readings (device_id, observed, temperature, unit, account_generation) VALUES
+                (1, 1000, 69, 'F', 1), (1, 4000, 72, 'F', 1), (1, 2000, 70, 'F', 1), (1, 3000, 71, 'F', 1),
+                (2, 1000, 20, 'C', 1), (2, 3000, 22, 'C', 1), (2, 2000, 21, 'C', 1), (2, 4000, 23, 'C', 1),
+                (1, 5000, 99, 'F', 0), (4, 4000, 99, 'F', 0);
             """;
         await command.ExecuteNonQueryAsync();
 
@@ -322,6 +326,7 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
             Assert.Equal(temperatures, readings.Select(sample => sample.GetProperty("reading").GetProperty("temperature").GetDouble()));
             Assert.Equal(new long[] { 4000, 3000, 2000 }.Take(temperatures.Length),
                 readings.Select(sample => sample.GetProperty("observed").GetDateTimeOffset().ToUnixTimeMilliseconds()));
+            Assert.All(readings, sample => Assert.True(sample.GetProperty("stale").GetBoolean()));
         }
     }
 
@@ -386,8 +391,9 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
     {
         const string path = "/api/admin/thermostats";
         var provider = new ThermostatCollectorTests.Provider { NoDevices = noDevices, ProviderUnavailable = providerUnavailable };
+        var clock = new ThermostatCollectorTests.TestClock();
         await using var app = Start(Path.Combine(_root.FullName, "thermostat-test"), privateHttpUpstream: true,
-            thermostatProvider: provider);
+            thermostatProvider: provider, clock: clock);
         using var admin = CreateClient(app, isAdmin: true, https: false);
         using var account = await admin.PutAsJsonAsync($"{path}/account", new { username = "test", password = "test-only" });
         Assert.Equal(HttpStatusCode.NoContent, account.StatusCode);
@@ -415,6 +421,30 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
             await Task.Delay(TimeSpan.FromMilliseconds(50), deadline.Token);
         }
 
+        clock.Advance(ThermostatCollector.Freshness);
+        using var atLimit = await admin.GetAsync($"{path}/recent-readings");
+        Assert.All((await ReadJsonAsync(atLimit)).GetProperty("devices").EnumerateArray(), device =>
+            Assert.False(Assert.Single(device.GetProperty("readings").EnumerateArray()).GetProperty("stale").GetBoolean()));
+
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        using var pastLimit = await admin.GetAsync($"{path}/recent-readings");
+        Assert.All((await ReadJsonAsync(pastLimit)).GetProperty("devices").EnumerateArray(), device =>
+            Assert.True(Assert.Single(device.GetProperty("readings").EnumerateArray()).GetProperty("stale").GetBoolean()));
+
+        var collector = app.Services.GetRequiredService<ThermostatCollector>();
+        await collector.PollAsync(deadline.Token);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        provider.Partial = true;
+        await collector.PollAsync(deadline.Token);
+        using var partial = await admin.GetAsync($"{path}/recent-readings");
+        var current = await ReadJsonAsync(partial);
+        Assert.Equal(ThermostatCollector.ProviderError, current.GetProperty("error").GetString());
+        var devices = current.GetProperty("devices").EnumerateArray().ToArray();
+        Assert.False(devices.Single(device => device.GetProperty("id").GetInt64() == 1)
+            .GetProperty("readings")[0].GetProperty("stale").GetBoolean());
+        Assert.True(devices.Single(device => device.GetProperty("id").GetInt64() == 2)
+            .GetProperty("readings")[0].GetProperty("stale").GetBoolean());
+
         using var stopped = await admin.PutAsJsonAsync($"{path}/collection", new { enabled = false });
         Assert.Equal(HttpStatusCode.NoContent, stopped.StatusCode);
         using var final = await admin.GetAsync(path);
@@ -440,7 +470,7 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
             await using var transaction = connection.BeginTransaction();
             await using var command = connection.CreateCommand();
             command.Transaction = transaction;
-            foreach (var version in new[] { "20270101210000", "20270101184140" })
+            foreach (var version in new[] { "20270102030000", "20270101210000", "20270101184140" })
             {
                 command.CommandText = await File.ReadAllTextAsync(
                     Path.Combine(AppContext.BaseDirectory, "database", version, "rollback.sql"));
@@ -456,7 +486,8 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
     }
 
     private WebApplicationFactory<Program> Start(string storagePath, string? webRoot = null, bool privateHttpUpstream = false,
-        ThermostatCollectorTests.Provider? thermostatProvider = null, HttpMessageHandler? zipLookupHandler = null)
+        ThermostatCollectorTests.Provider? thermostatProvider = null, HttpMessageHandler? zipLookupHandler = null,
+        TimeProvider? clock = null)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -484,6 +515,8 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
                     services.AddSingleton<Func<TccClient>>(() => new TccClient(thermostatProvider.CreateClient("tcc")));
                 if (zipLookupHandler is not null)
                     services.AddHttpClient(nameof(IWeatherZipLookup)).ConfigurePrimaryHttpMessageHandler(() => zipLookupHandler);
+                if (clock is not null)
+                    services.AddSingleton(clock);
                 services.Configure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
                     options.Configuration = new OpenIdConnectConfiguration
                     {

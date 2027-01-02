@@ -5,13 +5,15 @@ using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 
 /// <summary>Contains dashboard readings only when thermostat collection is enabled.</summary>
-internal sealed record ThermostatHistoryResponse(bool Enabled, IReadOnlyList<ThermostatHistoryDeviceResponse> Devices);
+internal sealed record ThermostatHistoryResponse(bool Enabled, IReadOnlyList<ThermostatHistoryDeviceResponse> Devices,
+    string? Error, string? WeatherError);
 
 /// <summary>Contains a detected thermostat and up to three samples, newest first.</summary>
 internal sealed record ThermostatHistoryDeviceResponse(long Id, string Name, IReadOnlyList<ThermostatSampleResponse> Readings);
 
-/// <summary>Contains a saved indoor reading and its optional outdoor temperature in Celsius.</summary>
-internal sealed record ThermostatSampleResponse(DateTimeOffset Observed, HvacReading Reading, double? OutdoorCelsius);
+/// <summary>Contains a saved indoor reading, its optional outdoor temperature in Celsius, and its freshness.</summary>
+internal sealed record ThermostatSampleResponse(DateTimeOffset Observed, HvacReading Reading, double? OutdoorCelsius,
+    bool Stale = false);
 
 internal static class ThermostatEndpoints
 {
@@ -19,10 +21,9 @@ internal static class ThermostatEndpoints
     {
         var endpoints = app.MapGroup("/api/admin/thermostats").RequireAuthorization(HomeEnergyAuth.AdminPolicy);
         endpoints.MapGet("", GetAsync);
-        endpoints.MapGet("/recent-readings", async (IHomeEnergyStore store, CancellationToken ct) =>
-            TypedResults.Ok(await store.ReadThermostatHistoryAsync(ct)))
+        endpoints.MapGet("/recent-readings", GetRecentReadingsAsync)
             .WithSummary("Get recent thermostat readings")
-            .WithDescription("Returns up to three saved readings per thermostat, newest first, while collection is enabled.");
+            .WithDescription("Returns up to three saved readings per active-account thermostat, newest first, with freshness and collector errors.");
         endpoints.MapPut("/account", SaveAccountAsync).WithMetadata(new RequestSizeLimitAttribute(8192));
         endpoints.MapPut("/collection", SaveCollectionAsync).WithMetadata(new RequestSizeLimitAttribute(8192));
         endpoints.MapGet("/weather-locations", FindWeatherLocationsAsync)
@@ -36,6 +37,24 @@ internal static class ThermostatEndpoints
             .Produces<HvacDevice[]>()
             .Produces(StatusCodes.Status409Conflict)
             .ProducesProblem(StatusCodes.Status502BadGateway);
+    }
+
+    private static async Task<Ok<ThermostatHistoryResponse>> GetRecentReadingsAsync(HomeEnergyStore store,
+        ThermostatCollector collector, TimeProvider clock, CancellationToken ct)
+    {
+        var (revision, enabled, devices) = await store.ReadThermostatHistoryAsync(ct);
+        var status = collector.Status;
+        var current = enabled && status.Revision == revision;
+        var now = clock.GetUtcNow();
+        var readings = devices.Select(device => device with
+        {
+            Readings = device.Readings.Select(sample => sample with
+            {
+                Stale = IsStale(device.Id, sample.Observed, now, current, status),
+            }).ToArray(),
+        }).ToArray();
+        return TypedResults.Ok(new ThermostatHistoryResponse(enabled, readings,
+            CollectorError(enabled, current, status), current ? status.WeatherError : null));
     }
 
     private static async Task<IResult> GetAsync(HomeEnergyStore store, ThermostatCollector collector, TimeProvider clock,
@@ -52,16 +71,22 @@ internal static class ThermostatEndpoints
             settings.Enabled,
             settings.Latitude,
             settings.Longitude,
-            error = current || (settings.Enabled && status.Revision is null) ? status.Error : null,
+            error = CollectorError(settings.Enabled, current, status),
             weatherError = current ? status.WeatherError : null,
             devices = readings.Select(device => new
             {
                 device.Id, device.Name, device.Observed, device.Reading, device.OutdoorCelsius,
-                stale = device.Observed is { } time && (!current || !status.FreshDevices.Contains(device.Id) ||
-                    now - time > ThermostatCollector.Freshness || time > now),
+                stale = device.Observed is { } time && IsStale(device.Id, time, now, current, status),
             }),
         });
     }
+
+    private static string? CollectorError(bool enabled, bool current, ThermostatPollStatus status) =>
+        current || (enabled && status.Revision is null) ? status.Error : null;
+
+    private static bool IsStale(long deviceId, DateTimeOffset observed, DateTimeOffset now, bool current,
+        ThermostatPollStatus status) =>
+        !current || !status.FreshDevices.Contains(deviceId) || now - observed > ThermostatCollector.Freshness || observed > now;
 
     private static async Task<IResult> SaveAccountAsync(AccountRequest request, HomeEnergyStore store,
         ThermostatAccount account, CancellationToken ct)

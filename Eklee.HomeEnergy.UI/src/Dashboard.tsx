@@ -5,14 +5,16 @@ import { ThermostatReading, type ThermostatReadingValue } from './ThermostatRead
 
 type History = {
   enabled: boolean;
+  error: string | null;
+  weatherError: string | null;
   devices: {
     id: number;
     name: string;
-    readings: { observed: string; reading: ThermostatReadingValue; outdoorCelsius: number | null }[];
+    readings: { observed: string; reading: ThermostatReadingValue; outdoorCelsius: number | null; stale: boolean }[];
   }[];
 };
 
-/** Loads the newest saved samples on dashboard entry once administrator access is confirmed. */
+/** Loads recent samples and refreshes collector status while the administrator dashboard is open. */
 export function Dashboard({ adminFetch, isAdmin }: { adminFetch: AdminFetch; isAdmin: boolean | undefined }) {
   const [history, setHistory] = useState<History>();
   const [failed, setFailed] = useState(false);
@@ -20,6 +22,7 @@ export function Dashboard({ adminFetch, isAdmin }: { adminFetch: AdminFetch; isA
   useEffect(() => {
     if (!isAdmin) return;
     const lifetime = new AbortController();
+    let refresh: number | undefined;
     async function load() {
       try {
         const response = await adminFetch('/api/admin/thermostats/recent-readings', {
@@ -27,20 +30,28 @@ export function Dashboard({ adminFetch, isAdmin }: { adminFetch: AdminFetch; isA
         });
         if (!response.ok) throw new Error(`Thermostat history returned HTTP ${response.status}.`);
         const data: History = await response.json();
-        if (!lifetime.signal.aborted) setHistory(data);
+        if (!lifetime.signal.aborted) {
+          setHistory(data);
+          setFailed(false);
+        }
       } catch {
         if (!lifetime.signal.aborted) setFailed(true);
+      } finally {
+        if (!lifetime.signal.aborted) refresh = window.setTimeout(() => { void load(); }, 30000);
       }
     }
     void load();
-    return () => lifetime.abort();
+    return () => {
+      lifetime.abort();
+      window.clearTimeout(refresh);
+    };
   }, [adminFetch, isAdmin]);
 
   let content;
   if (isAdmin === false) {
     content = <Alert severity="info">Administrator sign-in is required to view thermostat readings.</Alert>;
   } else if (failed) {
-    content = <Alert severity="error">Thermostat readings are unavailable. Reload to try again.</Alert>;
+    content = <Alert severity="error">Thermostat readings are unavailable. Retrying automatically.</Alert>;
   } else if (!history) {
     content = <CircularProgress size={24} aria-label="Loading thermostat readings" />;
   } else if (!history.enabled) {
@@ -61,6 +72,8 @@ export function Dashboard({ adminFetch, isAdmin }: { adminFetch: AdminFetch; isA
 
   return <Stack spacing={2}>
     <Typography variant="h1">Dashboard</Typography>
+    {isAdmin && !failed && history?.error && <Alert severity="error">{history.error}</Alert>}
+    {isAdmin && !failed && history?.weatherError && <Alert severity="warning">{history.weatherError}</Alert>}
     {content}
   </Stack>;
 }

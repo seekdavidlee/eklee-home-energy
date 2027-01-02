@@ -175,15 +175,20 @@ or idle. Missing humidity, mode, activity, and outdoor temperature are unknown.
 Runtime estimates are bounded by consecutive saved readings with known
 activity; they do not bridge missing samples, settings changes, or restarts.
 
-The administrator dashboard shows up to three saved readings per detected
-thermostat, newest first. It shows **No thermostat configured** when collection
-is disabled, and distinguishes that state from an enabled thermostat awaiting
-its first valid sample.
+The administrator dashboard shows up to three saved readings per thermostat
+for the currently saved account, newest first. It refreshes every 30 seconds
+and shows stale readings and collector errors. It shows **No thermostat
+configured** when collection is disabled, and distinguishes that state from
+enabled collection awaiting its first valid sample. Saving an account starts
+a new history scope; earlier samples stay in storage but are not shown.
+Samples collected before account scoping was added also stay in storage but
+are not shown because Home Energy cannot confirm which account they belong to.
 
 The thermostat API at `/api/admin/thermostats` requires the same administrator
 authorization as integration-key management. `GET` returns the settings and
 latest stored device readings without credentials. `GET /recent-readings`
-returns the dashboard readings only while collection is enabled. `PUT /account` saves
+returns the active account's dashboard readings with freshness and collector
+errors only while collection is enabled. `PUT /account` saves
 credentials. `POST /test` discovers devices with the saved account while
 collection is off and starts collection when it finds a device.
 `GET /weather-locations?zip=02108` looks up matching US cities and

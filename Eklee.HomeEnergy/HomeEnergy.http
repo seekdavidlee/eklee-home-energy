@@ -42,7 +42,7 @@ Authorization: Bearer {{adminAccessToken}}
 POST {{baseUrl}}/api/admin/thermostats/test
 Authorization: Bearer {{adminAccessToken}}
 
-### Recent thermostat readings (200 as admin; no readings while collection is disabled)
+### Active-account readings with freshness and collector errors (200 as admin)
 GET {{baseUrl}}/api/admin/thermostats/recent-readings
 Authorization: Bearer {{adminAccessToken}}
 

@@ -13,7 +13,6 @@ internal interface IHomeEnergyStore
     Task<CreatedIntegrationKeyResponse> CreateKeyAsync(string name, CancellationToken cancellationToken);
     Task<bool> RevokeKeyAsync(Guid id, CancellationToken cancellationToken);
     Task<bool> IsActiveKeyAsync(string key, CancellationToken cancellationToken);
-    Task<ThermostatHistoryResponse> ReadThermostatHistoryAsync(CancellationToken cancellationToken);
 }
 
 internal sealed partial class HomeEnergyStore(string databasePath) : IHomeEnergyStore

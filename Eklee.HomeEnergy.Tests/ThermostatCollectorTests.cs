@@ -13,6 +13,43 @@ public sealed class ThermostatCollectorTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("home-energy-thermostat-");
     private static readonly CancellationToken Ct = CancellationToken.None;
 
+    /// <summary>Verifies account replacement hides old devices and samples without removing them from storage.</summary>
+    [Fact]
+    public async Task GivenSavedReadings_WhenAccountIsReplaced_OnlyNewAccountHistoryIsVisible()
+    {
+        var database = Path.Combine(_root.FullName, "accounts.db");
+        var store = new HomeEnergyStore(database);
+        await store.InitializeAsync(Ct);
+        var settings = await store.ReadThermostatSettingsAsync(Ct);
+        Assert.True(await store.WriteThermostatSettingsAsync(settings with { Account = "account-a", Enabled = true }, Ct));
+        settings = await store.ReadThermostatSettingsAsync(Ct);
+        var observed = DateTimeOffset.UnixEpoch;
+        var sample = new HvacSample(new HvacDevice(1, "Shared ID"), new HvacReading(68, "F", null, null, null));
+        Assert.True(await store.SaveHvacPollAsync(settings.Revision, observed,
+            [sample, sample with { Device = new HvacDevice(2, "Old thermostat") }], null,
+            new Dictionary<long, PreviousHvacReading>(), Ct));
+
+        Assert.True(await store.WriteThermostatSettingsAsync(settings with { Account = "account-b", Enabled = false }, Ct));
+        settings = await store.ReadThermostatSettingsAsync(Ct);
+        Assert.Empty(await store.ReadLatestHvacAsync(Ct));
+        Assert.True(await store.WriteThermostatSettingsAsync(settings with { Enabled = true }, Ct));
+        settings = await store.ReadThermostatSettingsAsync(Ct);
+        Assert.Empty((await store.ReadThermostatHistoryAsync(Ct)).Devices);
+        Assert.True(await store.SaveHvacPollAsync(settings.Revision, observed.AddMinutes(1), [sample], null,
+            new Dictionary<long, PreviousHvacReading>(), Ct));
+
+        Assert.True(await store.WriteThermostatSettingsAsync(settings with { Latitude = 45, Longitude = -122 }, Ct));
+        var history = Assert.Single((await store.ReadThermostatHistoryAsync(Ct)).Devices);
+        Assert.Equal(1, history.Id);
+        Assert.Equal(observed.AddMinutes(1), Assert.Single(history.Readings).Observed);
+
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = database }.ToString());
+        await connection.OpenAsync(Ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM hvac_readings WHERE observed = 0;";
+        Assert.Equal(2L, await command.ExecuteScalarAsync(Ct));
+    }
+
     [Fact]
     public async Task PartialProviderAndWeatherFailuresPreserveReadingsAndDoNotBridgeGapsOrRestarts()
     {
@@ -138,11 +175,12 @@ public sealed class ThermostatCollectorTests : IDisposable
         _root.Delete(recursive: true);
     }
 
-    private sealed class TestClock : TimeProvider
+    internal sealed class TestClock : TimeProvider
     {
         private DateTimeOffset _time = DateTimeOffset.UnixEpoch;
         public override DateTimeOffset GetUtcNow() => _time;
-        internal void Advance() => _time += TimeSpan.FromMinutes(5);
+        internal void Advance() => Advance(TimeSpan.FromMinutes(5));
+        internal void Advance(TimeSpan elapsed) => _time += elapsed;
     }
 
     internal sealed class Provider : IHttpClientFactory

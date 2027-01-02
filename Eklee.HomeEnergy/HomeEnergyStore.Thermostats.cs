@@ -25,7 +25,9 @@ internal sealed partial class HomeEnergyStore
         await using var connection = await OpenAsync(ct);
         await using var command = connection.CreateCommand();
         command.CommandText = """
-            UPDATE thermostat_settings SET revision = revision + 1, account = $account, enabled = $enabled,
+            UPDATE thermostat_settings SET revision = revision + 1,
+                account_generation = account_generation + (account IS NOT $account),
+                account = $account, enabled = $enabled,
                 latitude = $latitude, longitude = $longitude WHERE id = 1 AND revision = $revision;
             """;
         Add(command, "$account", settings.Account);
@@ -43,30 +45,35 @@ internal sealed partial class HomeEnergyStore
         await using var transaction = connection.BeginTransaction();
         await using var guard = connection.CreateCommand();
         guard.Transaction = transaction;
-        guard.CommandText = "SELECT 1 FROM thermostat_settings WHERE id = 1 AND revision = $revision AND enabled = 1;";
+        guard.CommandText = """
+            SELECT account_generation FROM thermostat_settings WHERE id = 1 AND revision = $revision AND enabled = 1;
+            """;
         Add(guard, "$revision", revision);
-        if (await guard.ExecuteScalarAsync(ct) is null)
+        if (await guard.ExecuteScalarAsync(ct) is not long accountGeneration)
             return false;
 
         await using var device = connection.CreateCommand();
         device.Transaction = transaction;
         device.CommandText = """
-            INSERT INTO hvac_devices (id, name) VALUES ($id, $name)
-            ON CONFLICT (id) DO UPDATE SET name = excluded.name WHERE name <> excluded.name;
+            INSERT INTO hvac_devices (id, name, account_generation) VALUES ($id, $name, $generation)
+            ON CONFLICT (id) DO UPDATE SET name = excluded.name, account_generation = excluded.account_generation
+                WHERE name <> excluded.name OR account_generation <> excluded.account_generation;
             """;
         var id = device.Parameters.AddWithValue("$id", 0L);
         var name = device.Parameters.AddWithValue("$name", "");
+        Add(device, "$generation", accountGeneration);
 
         await using var reading = connection.CreateCommand();
         reading.Transaction = transaction;
         reading.CommandText = """
             INSERT INTO hvac_readings (device_id, observed, temperature, unit, humidity, mode, activity,
-                outdoor_celsius, runtime_start, runtime_activity)
-            VALUES ($id, $observed, $temperature, $unit, $humidity, $mode, $activity, $outdoor, $start, $runtime);
+                outdoor_celsius, runtime_start, runtime_activity, account_generation)
+            VALUES ($id, $observed, $temperature, $unit, $humidity, $mode, $activity, $outdoor, $start, $runtime, $generation);
             """;
         var readingId = reading.Parameters.AddWithValue("$id", 0L);
         Add(reading, "$observed", observed.ToUnixTimeMilliseconds());
         Add(reading, "$outdoor", outdoor);
+        Add(reading, "$generation", accountGeneration);
         var temperature = reading.Parameters.AddWithValue("$temperature", 0d);
         var unit = reading.Parameters.AddWithValue("$unit", "");
         var humidity = reading.Parameters.AddWithValue("$humidity", DBNull.Value);
@@ -105,8 +112,12 @@ internal sealed partial class HomeEnergyStore
         await using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT d.id, d.name, r.observed, r.temperature, r.unit, r.humidity, r.mode, r.activity, r.outdoor_celsius
-            FROM hvac_devices d LEFT JOIN hvac_readings r ON r.device_id = d.id AND r.observed =
-                (SELECT MAX(recent.observed) FROM hvac_readings recent WHERE recent.device_id = d.id)
+            FROM thermostat_settings s
+            JOIN hvac_devices d ON d.account_generation = s.account_generation
+            LEFT JOIN hvac_readings r ON r.device_id = d.id AND r.observed =
+                (SELECT MAX(recent.observed) FROM hvac_readings recent
+                    WHERE recent.device_id = d.id AND recent.account_generation = d.account_generation)
+            WHERE s.id = 1
             ORDER BY d.name, d.id;
             """;
         await using var reader = await command.ExecuteReaderAsync(ct);
@@ -120,17 +131,19 @@ internal sealed partial class HomeEnergyStore
         return readings.ToArray();
     }
 
-    /// <inheritdoc/>
-    public async Task<ThermostatHistoryResponse> ReadThermostatHistoryAsync(CancellationToken cancellationToken)
+    internal async Task<(long Revision, bool Enabled, IReadOnlyList<ThermostatHistoryDeviceResponse> Devices)>
+        ReadThermostatHistoryAsync(CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT d.id, d.name, r.observed, r.temperature, r.unit, r.humidity, r.mode, r.activity, r.outdoor_celsius, s.enabled
+            SELECT d.id, d.name, r.observed, r.temperature, r.unit, r.humidity, r.mode, r.activity, r.outdoor_celsius,
+                s.enabled, s.revision
             FROM thermostat_settings s
-            LEFT JOIN hvac_devices d ON s.enabled = 1
+            LEFT JOIN hvac_devices d ON s.enabled = 1 AND d.account_generation = s.account_generation
             LEFT JOIN hvac_readings r ON r.rowid IN (
-                SELECT recent.rowid FROM hvac_readings recent WHERE recent.device_id = d.id
+                SELECT recent.rowid FROM hvac_readings recent
+                WHERE recent.device_id = d.id AND recent.account_generation = d.account_generation
                 ORDER BY recent.observed DESC LIMIT 3
             )
             WHERE s.id = 1
@@ -141,6 +154,7 @@ internal sealed partial class HomeEnergyStore
             throw new InvalidDataException("Thermostat settings row is missing.");
 
         var enabled = reader.GetBoolean(9);
+        var revision = reader.GetInt64(10);
         var devices = new List<ThermostatHistoryDeviceResponse>();
         List<ThermostatSampleResponse> readings = [];
         do
@@ -158,7 +172,7 @@ internal sealed partial class HomeEnergyStore
                     ReadHvacReading(reader), ReadDouble(reader, 8)));
         } while (await reader.ReadAsync(cancellationToken));
 
-        return new(enabled, devices);
+        return (revision, enabled, devices);
     }
 
     private static HvacReading ReadHvacReading(SqliteDataReader reader) =>

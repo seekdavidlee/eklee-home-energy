@@ -48,12 +48,15 @@ test('the dashboard replaces connectivity with the saved readings for each therm
     ? new Response(null, { status: 204 })
     : Response.json({
       enabled: true,
+      error: 'Could not read all thermostats from Honeywell TCC.',
+      weatherError: 'Open-Meteo outdoor temperature is unavailable.',
       devices: [
         {
           id: 1, name: 'Downstairs', readings: ['15', '10', '05'].map((minute, i) => ({
             observed: `2027-01-01T12:${minute}:00Z`,
             reading: { temperature: 73 - i, unit: 'F', humidity: null, mode: null, activity: null },
             outdoorCelsius: null,
+            stale: i > 0,
           })),
         },
         { id: 2, name: 'Upstairs', readings: [] },
@@ -68,7 +71,12 @@ test('the dashboard replaces connectivity with the saved readings for each therm
   expect(screen.getByRole('heading', { name: 'Upstairs' })).toBeTruthy();
   const readings = screen.getAllByRole('listitem');
   expect(readings).toHaveLength(3);
-  readings.forEach((item, i) => expect(within(item).getByText(new RegExp(`^${73 - i} °F`))).toBeTruthy());
+  readings.forEach((item, i) => {
+    expect(within(item).getByText(new RegExp(`^${73 - i} °F`))).toBeTruthy();
+    expect(Boolean(within(item).queryByText(/\(stale\)$/))).toBe(i > 0);
+  });
+  expect(screen.getByText('Could not read all thermostats from Honeywell TCC.')).toBeTruthy();
+  expect(screen.getByText('Open-Meteo outdoor temperature is unavailable.')).toBeTruthy();
   expect(screen.getByText('No valid reading has been recorded.')).toBeTruthy();
   expect(screen.queryByRole('heading', { name: 'Connectivity' })).toBeNull();
   expect(fetch).not.toHaveBeenCalled();
@@ -77,7 +85,7 @@ test('the dashboard replaces connectivity with the saved readings for each therm
 
 test.each([
   [200, 'No thermostat configured.'],
-  [500, 'Thermostat readings are unavailable. Reload to try again.'],
+  [500, 'Thermostat readings are unavailable. Retrying automatically.'],
 ])('the dashboard handles a readings response with HTTP %i', async (status, message) => {
   vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(Response.json({ status: 'ok' }))));
   const adminFetch = vi.fn((path: string) => Promise.resolve(path === '/api/auth/session'
