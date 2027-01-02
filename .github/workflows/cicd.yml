@@ -162,6 +162,8 @@ jobs:
   promote-docker-preview:
     name: Promote tested Docker preview
     needs: publish-preview
+    # Chromium is intentionally skipped on main and release branches.
+    if: ${{ !cancelled() && needs.publish-preview.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

@@ -379,7 +379,9 @@ want to switch branches when another preview is promoted.
 docker pull ghcr.io/seekdavidlee/eklee-home-energy:preview-branch
 ```
 
-Pushes to `main` publish `latest` and update `preview-dev`. Pushes to
+Pushes to `main` publish `latest` and update `preview-dev`. The first release
+merge brings the application and CI workflow to `main`; until then,
+`preview-dev` is unavailable. Pushes to
 `release/MAJOR.MINOR.PATCH` publish `release-MAJOR.MINOR.PATCH-<12-character-hash>`.
 Only the highest versioned release branch can update `preview-release`, so
 an older release branch cannot replace the shared release preview. Both
