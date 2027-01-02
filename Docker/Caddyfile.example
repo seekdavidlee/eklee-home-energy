@@ -1,0 +1,11 @@
+branch-energy.example.com {
+    reverse_proxy 127.0.0.1:18084
+}
+
+release-energy.example.com {
+    reverse_proxy 127.0.0.1:18085
+}
+
+dev-energy.example.com {
+    reverse_proxy 127.0.0.1:18086
+}

@@ -1,0 +1,71 @@
+@baseUrl = https://energy.example.com:8443
+@adminAccessToken = {{$processEnv HOME_ENERGY_ADMIN_ACCESS_TOKEN}}
+@integrationKey = {{$processEnv HOME_ENERGY_INTEGRATION_KEY}}
+@keyId = 00000000-0000-0000-0000-000000000000
+
+### Public health (200)
+GET {{baseUrl}}/api/health
+
+### Public SPA configuration (200 when enabled over HTTPS, otherwise 204)
+GET {{baseUrl}}/api/auth/config
+
+### Check administrator access (204 as admin, 403 as non-admin)
+GET {{baseUrl}}/api/auth/session
+Authorization: Bearer {{adminAccessToken}}
+
+### List integration key metadata (200)
+GET {{baseUrl}}/api/admin/integration-keys
+Authorization: Bearer {{adminAccessToken}}
+
+### Issue a key (201; do not log the response)
+POST {{baseUrl}}/api/admin/integration-keys
+Authorization: Bearer {{adminAccessToken}}
+Content-Type: application/json
+
+{
+  "name": "Home dashboard"
+}
+
+### Read key metadata (replace keyId with the ID from Location; 404 if absent)
+GET {{baseUrl}}/api/admin/integration-keys/{{keyId}}
+Authorization: Bearer {{adminAccessToken}}
+
+### Test integration access (200 with a valid key, 401 once revoked)
+GET {{baseUrl}}/api/integration/status
+Authorization: Bearer {{integrationKey}}
+
+### Revoke a key without removing its metadata (204; 404 if absent)
+DELETE {{baseUrl}}/api/admin/integration-keys/{{keyId}}
+Authorization: Bearer {{adminAccessToken}}
+
+### Test the saved TCC account (200; starts polling if devices are found)
+POST {{baseUrl}}/api/admin/thermostats/test
+Authorization: Bearer {{adminAccessToken}}
+
+### Active-account readings with freshness and collector errors (200 as admin)
+GET {{baseUrl}}/api/admin/thermostats/recent-readings
+Authorization: Bearer {{adminAccessToken}}
+
+### Recent thermostat readings without sign-in (401)
+GET {{baseUrl}}/api/admin/thermostats/recent-readings
+
+### Estimated HVAC runtime and temperature for the selected Monday-start week (200 as admin)
+GET {{baseUrl}}/api/admin/thermostats/runtime-report?date=2026-11-01&period=weekly
+Authorization: Bearer {{adminAccessToken}}
+
+### Invalid runtime report date (400)
+GET {{baseUrl}}/api/admin/thermostats/runtime-report?date=2026-02-30
+Authorization: Bearer {{adminAccessToken}}
+
+### Look up weather locations by US ZIP code (200; does not save or start polling)
+GET {{baseUrl}}/api/admin/thermostats/weather-locations?zip=02108
+Authorization: Bearer {{adminAccessToken}}
+
+### Stop thermostat collection without changing the weather location (204)
+PUT {{baseUrl}}/api/admin/thermostats/collection
+Authorization: Bearer {{adminAccessToken}}
+Content-Type: application/json
+
+{
+  "enabled": false
+}

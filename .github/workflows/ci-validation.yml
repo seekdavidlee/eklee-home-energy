@@ -1,0 +1,83 @@
+name: CI Validation
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test-dotnet:
+    name: Test .NET build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Restore service and tests
+        run: dotnet restore Eklee.HomeEnergy.Tests
+      - name: Build service and tests
+        run: dotnet build Eklee.HomeEnergy.Tests -c Release --no-restore
+      - name: Test service authorization and recovery
+        run: dotnet test Eklee.HomeEnergy.Tests -c Release --no-build
+
+  test-npm:
+    name: Test React UI
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: Eklee.HomeEnergy.UI
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: Eklee.HomeEnergy.UI/package-lock.json
+      - run: npm ci --include=dev --ignore-scripts --engine-strict --no-audit --no-fund
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
+  test-automation:
+    name: Test repository and container automation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Check shell syntax
+        run: |
+          bash -n .github/scripts/check-version.sh
+          bash -n .github/scripts/smoke-test.sh
+      - name: Check release metadata
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: bash .github/scripts/check-version.sh "$BRANCH"
+      - name: Test repository automation
+        shell: pwsh
+        run: |
+          & ./.github/skills/tests/Test-CommitAndPush.ps1
+          & ./.github/skills/tests/Test-ReleaseVersion.ps1
+          & ./.github/scripts/Test-SetupMaintainer.ps1
+      - name: Build and smoke-test the service
+        run: |
+          docker build -t home-energy:ci .
+          bash .github/scripts/smoke-test.sh home-energy:ci

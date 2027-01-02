@@ -1,0 +1,61 @@
+name: home-energy-preview
+
+services:
+  branch:
+    image: ${PREVIEW_BRANCH_IMAGE:-ghcr.io/seekdavidlee/eklee-home-energy:preview-branch}
+    restart: &restart-policy unless-stopped
+    ports: ['127.0.0.1:18084:8080']
+    environment:
+      <<: &upstream
+        ASPNETCORE_HTTP_PORTS: "8080"
+        ReverseProxy__PrivateHttpUpstream: "true"
+      AllowedHosts: ${PREVIEW_BRANCH_DOMAIN:?Set PREVIEW_BRANCH_DOMAIN in domains.env}
+      Entra__TenantId: ${PREVIEW_BRANCH_TENANT_ID:?Set PREVIEW_BRANCH_TENANT_ID in entra.env}
+      Entra__ClientId: ${PREVIEW_BRANCH_SPA_CLIENT_ID:?Set PREVIEW_BRANCH_SPA_CLIENT_ID in entra.env}
+      Entra__ApiClientId: ${PREVIEW_BRANCH_API_CLIENT_ID:?Set PREVIEW_BRANCH_API_CLIENT_ID in entra.env}
+      Entra__AllowedUserObjectId: ${PREVIEW_BRANCH_ADMIN_OBJECT_ID:?Set PREVIEW_BRANCH_ADMIN_OBJECT_ID in entra.env}
+    volumes:
+      - ${PREVIEW_BRANCH_DATA_DIR:-preview-data}:/data
+    healthcheck: &preview-healthcheck
+      test:
+        - CMD-SHELL
+        - 'wget -q --header "Host: $${AllowedHosts}" -O /dev/null http://127.0.0.1:8080/api/health'
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+
+  release:
+    image: ${PREVIEW_RELEASE_IMAGE:-ghcr.io/seekdavidlee/eklee-home-energy:preview-release}
+    restart: *restart-policy
+    ports: ['127.0.0.1:18085:8080']
+    environment:
+      <<: *upstream
+      AllowedHosts: ${PREVIEW_RELEASE_DOMAIN:?Set PREVIEW_RELEASE_DOMAIN in domains.env}
+      Entra__TenantId: ${PREVIEW_RELEASE_TENANT_ID:?Set PREVIEW_RELEASE_TENANT_ID in entra.env}
+      Entra__ClientId: ${PREVIEW_RELEASE_SPA_CLIENT_ID:?Set PREVIEW_RELEASE_SPA_CLIENT_ID in entra.env}
+      Entra__ApiClientId: ${PREVIEW_RELEASE_API_CLIENT_ID:?Set PREVIEW_RELEASE_API_CLIENT_ID in entra.env}
+      Entra__AllowedUserObjectId: ${PREVIEW_RELEASE_ADMIN_OBJECT_ID:?Set PREVIEW_RELEASE_ADMIN_OBJECT_ID in entra.env}
+    volumes:
+      - preview-release-data:/data
+    healthcheck: *preview-healthcheck
+
+  dev:
+    image: ${PREVIEW_DEV_IMAGE:-ghcr.io/seekdavidlee/eklee-home-energy:preview-dev}
+    restart: *restart-policy
+    ports: ['127.0.0.1:18086:8080']
+    environment:
+      <<: *upstream
+      AllowedHosts: ${PREVIEW_DEV_DOMAIN:?Set PREVIEW_DEV_DOMAIN in domains.env}
+      Entra__TenantId: ${PREVIEW_DEV_TENANT_ID:?Set PREVIEW_DEV_TENANT_ID in entra.env}
+      Entra__ClientId: ${PREVIEW_DEV_SPA_CLIENT_ID:?Set PREVIEW_DEV_SPA_CLIENT_ID in entra.env}
+      Entra__ApiClientId: ${PREVIEW_DEV_API_CLIENT_ID:?Set PREVIEW_DEV_API_CLIENT_ID in entra.env}
+      Entra__AllowedUserObjectId: ${PREVIEW_DEV_ADMIN_OBJECT_ID:?Set PREVIEW_DEV_ADMIN_OBJECT_ID in entra.env}
+    volumes:
+      - preview-dev-data:/data
+    healthcheck: *preview-healthcheck
+
+volumes:
+  preview-data:
+  preview-release-data:
+  preview-dev-data:
