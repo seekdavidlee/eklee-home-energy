@@ -70,9 +70,13 @@ internal static class ThermostatEndpoints
     }
 
     private static async Task<Ok<ThermostatHistoryResponse>> GetRecentReadingsAsync(HomeEnergyStore store,
-        ThermostatCollector collector, TimeProvider clock, CancellationToken ct)
+        ThermostatCollector collector, TimeProvider clock, CancellationToken ct) =>
+        TypedResults.Ok((await ReadHistoryAsync(store, collector, clock, ct)).History);
+
+    internal static async Task<(long Revision, ThermostatHistoryResponse History)> ReadHistoryAsync(HomeEnergyStore store,
+        ThermostatCollector collector, TimeProvider clock, CancellationToken ct, int samplesPerDevice = 3)
     {
-        var (revision, enabled, devices) = await store.ReadThermostatHistoryAsync(ct);
+        var (revision, enabled, devices) = await store.ReadThermostatHistoryAsync(ct, samplesPerDevice);
         var status = collector.Status;
         var current = enabled && status.Revision == revision;
         var now = clock.GetUtcNow();
@@ -83,7 +87,7 @@ internal static class ThermostatEndpoints
                 Stale = IsStale(device.Id, sample.Observed, now, current, status),
             }).ToArray(),
         }).ToArray();
-        return TypedResults.Ok(new ThermostatHistoryResponse(enabled, readings,
+        return (revision, new ThermostatHistoryResponse(enabled, readings,
             CollectorError(enabled, current, status), current ? status.WeatherError : null));
     }
 

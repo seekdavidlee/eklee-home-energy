@@ -68,6 +68,7 @@ app.UseAuthorization();
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
 app.MapHomeEnergyAuth(browserAuth);
 app.MapIntegrationEndpoints();
+app.MapEnergyFeedEndpoints();
 app.MapThermostatEndpoints();
 app.MapFallbackToFile("/hvac-runtime-reports", "index.html");
 app.MapFallbackToFile("/settings", "index.html");

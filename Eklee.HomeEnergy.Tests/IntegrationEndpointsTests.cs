@@ -26,6 +26,9 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
     private const string KeysPath = "/api/admin/integration-keys";
     private const string SettingsPath = "/api/admin/settings";
     private const string StatusPath = "/api/integration/status";
+    private const string DashboardPath = "/api/dashboard";
+    private const string FeedThermostatsPath = "/api/thermostats";
+    private const string FeedRuntimePath = "/api/hvac/runtime";
     private const string Tenant = "11111111-1111-1111-1111-111111111111";
     private const string Spa = "22222222-2222-2222-2222-222222222222";
     private const string Audience = "33333333-3333-3333-3333-333333333333";
@@ -44,6 +47,47 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         names.AddIpAddress(IPAddress.Loopback);
         request.CertificateExtensions.Add(names.Build());
         _certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+    }
+
+    /// <summary>Verifies that each feed route requires the read-only integration header over HTTPS.</summary>
+    [Theory]
+    [InlineData(DashboardPath)]
+    [InlineData(FeedThermostatsPath)]
+    [InlineData(FeedRuntimePath)]
+    public async Task GivenIntegrationFeed_WhenRequested_OnlyAnActiveIntegrationKeyOverHttpsIsAccepted(string path)
+    {
+        await using var app = Start(Path.Combine(_root.FullName, "feed-auth"));
+        using var admin = CreateClient(app, isAdmin: true);
+        using var created = await admin.PostAsJsonAsync(KeysPath, new { name = "HomeApp feed" });
+        var issued = await ReadJsonAsync(created);
+        var key = issued.GetProperty("key").GetString()!;
+        using var client = CreateClient(app);
+        using var missing = await client.GetAsync(path);
+        Assert.Equal(HttpStatusCode.Unauthorized, missing.StatusCode);
+        Assert.Equal("IntegrationKey", Assert.Single(missing.Headers.WwwAuthenticate).Scheme);
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            await SendKeyAsync(client, new string('0', 64), path, scheme: "IntegrationKey"));
+        Assert.Equal(HttpStatusCode.Unauthorized, await SendKeyAsync(client, key, path));
+        using var jwt = await admin.GetAsync(path);
+        Assert.Equal(HttpStatusCode.Unauthorized, jwt.StatusCode);
+        using var plainHttp = CreateClient(app, https: false);
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            await SendKeyAsync(plainHttp, key, path, pretendHttps: true, scheme: "IntegrationKey"));
+
+        client.DefaultRequestHeaders.Authorization = new("IntegrationKey", key);
+        using var accepted = await client.GetAsync(path);
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        Assert.True(accepted.Headers.CacheControl?.NoStore);
+        using var write = await client.PostAsync(path, null);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, write.StatusCode);
+        using var adminRoute = await client.GetAsync("/api/admin/thermostats");
+        Assert.Equal(HttpStatusCode.Unauthorized, adminRoute.StatusCode);
+        using var legacy = await client.GetAsync(StatusPath);
+        Assert.Equal(HttpStatusCode.Unauthorized, legacy.StatusCode);
+        using var revoke = await admin.DeleteAsync(created.Headers.Location);
+        Assert.Equal(HttpStatusCode.NoContent, revoke.StatusCode);
+        using var revoked = await client.GetAsync(path);
+        Assert.Equal(HttpStatusCode.Unauthorized, revoked.StatusCode);
     }
 
     /// <inheritdoc/>
@@ -196,6 +240,11 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
 
         Assert.Equal(privateHttpUpstream ? HttpStatusCode.OK : HttpStatusCode.Unauthorized,
             await SendKeyAsync(upstream, key, StatusPath));
+        foreach (var path in new[] { DashboardPath, FeedThermostatsPath, FeedRuntimePath })
+        {
+            Assert.Equal(privateHttpUpstream ? HttpStatusCode.OK : HttpStatusCode.Unauthorized,
+                await SendKeyAsync(upstream, key, path, scheme: "IntegrationKey"));
+        }
         upstream.DefaultRequestHeaders.Authorization = admin.DefaultRequestHeaders.Authorization;
         using var session = await upstream.GetAsync("/api/auth/session");
         Assert.Equal(privateHttpUpstream ? HttpStatusCode.NoContent : HttpStatusCode.Unauthorized, session.StatusCode);
@@ -654,6 +703,94 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         Assert.False((await ReadJsonAsync(final)).GetProperty("enabled").GetBoolean());
     }
 
+    /// <summary>Verifies the polling contract with no observations, valid observations, and a partial poll.</summary>
+    [Fact]
+    public async Task GivenThermostatCollection_WhenFeedIsPolled_ReportsFreshnessAndOnlyCoveredRuntime()
+    {
+        const string adminPath = "/api/admin/thermostats";
+        var provider = new ThermostatCollectorTests.Provider();
+        var clock = new ThermostatCollectorTests.TestClock();
+        await using var app = Start(Path.Combine(_root.FullName, "feed-data"), thermostatProvider: provider,
+            clock: clock, reportZone: "America/Chicago");
+        using var admin = CreateClient(app, isAdmin: true);
+        using var created = await admin.PostAsJsonAsync(KeysPath, new { name = "HomeApp feed" });
+        using var client = CreateClient(app);
+        client.DefaultRequestHeaders.Authorization = new("IntegrationKey",
+            (await ReadJsonAsync(created)).GetProperty("key").GetString());
+        var empty = await client.GetFromJsonAsync<EnergyDashboardResponse>(DashboardPath);
+        Assert.NotNull(empty);
+        Assert.False(empty.Thermostats.Enabled);
+        Assert.Empty(empty.Thermostats.Devices);
+        Assert.Empty(empty.Runtime.Devices);
+        Assert.Equal(new DateOnly(1969, 12, 31), empty.Runtime.Date);
+        Assert.Equal("America/Chicago", empty.Runtime.TimeZone);
+
+        using var account = await admin.PutAsJsonAsync($"{adminPath}/account", new { username = "test", password = "test-only" });
+        Assert.Equal(HttpStatusCode.NoContent, account.StatusCode);
+        using var discovery = await admin.PostAsync($"{adminPath}/test", null);
+        Assert.Equal(HttpStatusCode.OK, discovery.StatusCode);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        EnergyThermostatsResponse? first;
+        do
+        {
+            first = await client.GetFromJsonAsync<EnergyThermostatsResponse>(FeedThermostatsPath, deadline.Token);
+            if (first?.Devices is [{ Latest.Stale: false }, { Latest.Stale: false }])
+                break;
+            await Task.Delay(TimeSpan.FromMilliseconds(50), deadline.Token);
+        } while (true);
+
+        Assert.True(first.Enabled);
+        Assert.Equal(new EnergyObservationResponse(DateTimeOffset.UnixEpoch, 68, "F", 40, "Heat", "Heating", null, false),
+            first.Devices[0].Latest);
+        var firstRuntime = await client.GetFromJsonAsync<EnergyRuntimeResponse>(FeedRuntimePath, deadline.Token);
+        Assert.NotNull(firstRuntime);
+        Assert.Equal(2, firstRuntime.Devices.Length);
+        Assert.All(firstRuntime.Devices, device => Assert.Null(device.Total));
+
+        var collector = app.Services.GetRequiredService<ThermostatCollector>();
+        clock.Advance();
+        await collector.PollAsync(deadline.Token);
+        provider.Partial = true;
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await collector.PollAsync(deadline.Token);
+        var dashboard = await client.GetFromJsonAsync<EnergyDashboardResponse>(DashboardPath, deadline.Token);
+        Assert.NotNull(dashboard);
+        Assert.Equal(clock.GetUtcNow(), dashboard.GeneratedAt);
+        Assert.Equal(dashboard.GeneratedAt, dashboard.Thermostats.GeneratedAt);
+        Assert.Equal(dashboard.GeneratedAt, dashboard.Runtime.GeneratedAt);
+        Assert.Equal(ThermostatCollector.ProviderError, dashboard.Thermostats.Error);
+        Assert.Equal(new EnergyObservationResponse(clock.GetUtcNow(), 69, "F", null, null, null, null, false),
+            dashboard.Thermostats.Devices[0].Latest);
+        Assert.True(dashboard.Thermostats.Devices[1].Latest?.Stale);
+        Assert.Equal(clock.GetUtcNow().AddSeconds(-1), dashboard.Thermostats.Devices[1].Latest?.Observed);
+        Assert.Equal(2, dashboard.Runtime.Devices.Length);
+        Assert.All(dashboard.Runtime.Devices, device => Assert.Equal(new HvacRuntimeResponse(5, 0, 0), device.Total));
+
+        using var stopped = await admin.PutAsJsonAsync($"{adminPath}/collection", new { enabled = false });
+        Assert.Equal(HttpStatusCode.NoContent, stopped.StatusCode);
+        var disabled = await client.GetFromJsonAsync<EnergyDashboardResponse>(DashboardPath, deadline.Token);
+        Assert.NotNull(disabled);
+        Assert.False(disabled.Thermostats.Enabled);
+        Assert.Empty(disabled.Thermostats.Devices);
+        Assert.Equal(dashboard.Runtime.Devices, disabled.Runtime.Devices);
+    }
+
+    /// <summary>Verifies the feed routes are documented in the development OpenAPI document.</summary>
+    [Fact]
+    public async Task GivenDevelopmentHost_WhenReadingOpenApi_IncludesAllFeedRoutes()
+    {
+        await using var app = Start(Path.Combine(_root.FullName, "feed-openapi"));
+        using var client = CreateClient(app);
+        using var openApi = await client.GetAsync("/openapi/v1.json");
+        var paths = (await ReadJsonAsync(openApi)).GetProperty("paths");
+        foreach (var path in new[] { DashboardPath, FeedThermostatsPath, FeedRuntimePath })
+        {
+            var responses = paths.GetProperty(path).GetProperty("get").GetProperty("responses");
+            Assert.True(responses.TryGetProperty("200", out _));
+            Assert.True(responses.TryGetProperty("401", out _));
+        }
+    }
+
     /// <summary>Verifies the migrations can be rolled back in reverse order and reapplied.</summary>
     [Fact]
     public async Task GivenMigrations_WhenRolledBackInReverseOrder_StartupReappliesThem()
@@ -800,10 +937,11 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         });
     }
 
-    private static async Task<HttpStatusCode> SendKeyAsync(HttpClient client, string key, string path, bool pretendHttps = false)
+    private static async Task<HttpStatusCode> SendKeyAsync(HttpClient client, string key, string path, bool pretendHttps = false,
+        string scheme = "Bearer")
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, path);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        request.Headers.Authorization = new AuthenticationHeaderValue(scheme, key);
         if (pretendHttps)
         {
             request.Headers.Add("X-Forwarded-Proto", "https");

@@ -8,7 +8,9 @@ internal static class HomeEnergyAuth
 {
     internal const string AdminPolicy = "HomeEnergyAdmin";
     internal const string KeyPolicy = "IntegrationRead";
+    internal const string FeedPolicy = "IntegrationFeedRead";
     internal const string KeyScheme = "IntegrationKey";
+    internal const string LegacyKeyScheme = "LegacyIntegrationKey";
     internal const string DelegatedScope = "access_as_user";
 
     internal static BrowserAuthConfig? AddHomeEnergyAuth(this IServiceCollection services, IConfiguration configuration)
@@ -36,6 +38,7 @@ internal static class HomeEnergyAuth
 
         services.AddAuthentication()
             .AddScheme<AuthenticationSchemeOptions, IntegrationKeyHandler>(KeyScheme, _ => { })
+            .AddScheme<AuthenticationSchemeOptions, IntegrationKeyHandler>(LegacyKeyScheme, _ => { })
             .AddJwtBearer(options =>
             {
                 options.Events.OnMessageReceived = context =>
@@ -83,7 +86,8 @@ internal static class HomeEnergyAuth
                 .RequireAuthenticatedUser()
                 .RequireAssertion(context => Guid.TryParse(context.User.FindFirst("oid")?.Value, out var user)
                     && user == allowedUser))
-            .AddPolicy(KeyPolicy, policy => policy.AddAuthenticationSchemes(KeyScheme).RequireAuthenticatedUser());
+            .AddPolicy(KeyPolicy, policy => policy.AddAuthenticationSchemes(LegacyKeyScheme).RequireAuthenticatedUser())
+            .AddPolicy(FeedPolicy, policy => policy.AddAuthenticationSchemes(KeyScheme).RequireAuthenticatedUser());
         return browser;
     }
 

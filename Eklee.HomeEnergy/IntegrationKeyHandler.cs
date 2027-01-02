@@ -11,12 +11,14 @@ internal sealed class IntegrationKeyHandler(
     IHomeEnergyStore store, IConfiguration configuration)
     : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
 {
+    private string HeaderScheme => Scheme.Name == HomeEnergyAuth.LegacyKeyScheme ? "Bearer" : HomeEnergyAuth.KeyScheme;
+
     /// <inheritdoc/>
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
     {
         if (!HomeEnergyTransport.AllowsAuthentication(Context, configuration)
             || !AuthenticationHeaderValue.TryParse(Request.Headers.Authorization, out var header)
-            || !header.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase)
+            || !header.Scheme.Equals(HeaderScheme, StringComparison.OrdinalIgnoreCase)
             || header.Parameter is not { Length: HomeEnergyStore.KeyLength } key
             || !key.All(char.IsAsciiHexDigit)
             || !await store.IsActiveKeyAsync(key, Context.RequestAborted))
@@ -24,14 +26,14 @@ internal sealed class IntegrationKeyHandler(
             return AuthenticateResult.NoResult();
         }
 
-        var identity = new ClaimsIdentity(HomeEnergyAuth.KeyScheme);
+        var identity = new ClaimsIdentity(Scheme.Name);
         return AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name));
     }
 
     /// <inheritdoc/>
     protected override Task HandleChallengeAsync(AuthenticationProperties properties)
     {
-        Response.Headers.WWWAuthenticate = "Bearer";
+        Response.Headers.WWWAuthenticate = HeaderScheme;
         return base.HandleChallengeAsync(properties);
     }
 }

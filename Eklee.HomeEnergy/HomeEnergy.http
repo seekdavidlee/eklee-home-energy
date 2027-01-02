@@ -34,6 +34,25 @@ Authorization: Bearer {{adminAccessToken}}
 GET {{baseUrl}}/api/integration/status
 Authorization: Bearer {{integrationKey}}
 
+### Poll the HomeApp dashboard feed or test connectivity (200)
+GET {{baseUrl}}/api/dashboard
+Authorization: IntegrationKey {{integrationKey}}
+
+### Get latest thermostat observations (200)
+GET {{baseUrl}}/api/thermostats
+Authorization: IntegrationKey {{integrationKey}}
+
+### Get today's estimated HVAC runtime (200)
+GET {{baseUrl}}/api/hvac/runtime
+Authorization: IntegrationKey {{integrationKey}}
+
+### Missing integration key (401)
+GET {{baseUrl}}/api/dashboard
+
+### Invalid integration key (401)
+GET {{baseUrl}}/api/dashboard
+Authorization: IntegrationKey invalid
+
 ### Revoke a key without removing its metadata (204; 404 if absent)
 DELETE {{baseUrl}}/api/admin/integration-keys/{{keyId}}
 Authorization: Bearer {{adminAccessToken}}

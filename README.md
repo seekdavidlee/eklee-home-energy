@@ -129,9 +129,10 @@ Copy a new key before dismissing its confirmation. The creation response is
 not cacheable. SQLite stores only a verification digest and metadata: ID,
 name, three-character prefix, creation time, and whether the key is revoked.
 Do not put the key in URLs or configure request/response logging to capture
-credentials. Send it as `Authorization: Bearer <key>` only to
-`GET /api/integration/status` over HTTPS. The response is `{"status":"ok"}`;
-it contains no readings. Missing, invalid, or revoked keys receive `401`.
+credentials. Send `Authorization: Bearer <key>` over HTTPS to the existing
+`GET /api/integration/status` endpoint for a credential-only check. The
+response is `{"status":"ok"}` and contains no readings. Use the `IntegrationKey`
+scheme for the feed below. Missing, invalid, or revoked keys receive `401`.
 An integration key does not grant browser or admin access.
 
 To rotate a key, generate a replacement, update the consumer's secret store,
@@ -140,6 +141,69 @@ suspected exposed key immediately. Revocation takes effect on subsequent
 requests; the old key's metadata remains visible.
 
 See [HomeEnergy.http](./Eklee.HomeEnergy/HomeEnergy.http) for request examples.
+
+## HomeApp read-only feed
+
+Create a named key for HomeApp under **Settings > Integrations**. From the
+HomeApp server, send `Authorization: IntegrationKey <key>` to the Home Energy
+HTTPS origin. Keep the key in protected server-side settings, not in browser
+code, URLs, or logs. For Caddy, use the [private upstream setup](./Docker/README.md)
+and keep the HTTP listener unreachable from untrusted clients. Forwarding an
+`X-Forwarded-Proto: https` header to a direct HTTP listener does not enable
+authentication. Feed responses use `Cache-Control: no-store`.
+
+| Route                   | Response |
+|-------------------------|----------|
+| `GET /api/dashboard`    | `generatedAt`, `thermostats`, and `runtime` in one response. Use this for connectivity checks and routine polling. |
+| `GET /api/thermostats`  | `generatedAt`, `enabled`, `devices`, `error`, and `weatherError`. Each device has `id`, `name`, and its `latest` observation or `null`. |
+| `GET /api/hvac/runtime` | `generatedAt`, `date`, `timeZone`, and `devices`. Each device has `id`, `name`, and `total`, which contains estimated `heating`, `cooling`, and `idle` minutes or is `null` when no interval is covered. |
+
+`generatedAt` is the response snapshot time, not the reading time. A `latest`
+record has an ISO 8601 `observed` timestamp, `temperature` in the associated
+`unit` (`C` or `F`), `humidity` in percent, `outdoorCelsius` in degrees Celsius,
+and string `mode` and `activity`. Unknown humidity, outdoor temperature,
+mode, or activity is `null`. For example:
+
+```json
+{
+  "observed": "2027-01-02T13:55:00+00:00",
+  "temperature": 68,
+  "unit": "F",
+  "humidity": 40,
+  "mode": "Heat",
+  "activity": "Heating",
+  "outdoorCelsius": null,
+  "stale": false
+}
+```
+
+For current status, use `latest.stale` as well as `observed`. A failed or
+incomplete poll, or an observation older than five minutes and 30 seconds,
+can make a saved reading stale. An empty `devices` array with `enabled: false`
+means collection is off, not zero usage. `enabled: true` with no observations
+means no reading is available yet. `error` and `weatherError` are nullable
+collector warnings returned with `200`; for example, a partial poll can report
+`"error": "Could not read all thermostats from Honeywell TCC. Check the account and provider connectivity."`
+while returning saved observations. Weather errors do not invalidate indoor data.
+
+Runtime covers the current local day in `timeZone` and includes saved intervals
+for the current account even after collection stops. The totals are estimates,
+not metered energy or cost. A `null` total means no coverage. A zero within a
+non-null total means none of the covered minutes were spent in that activity.
+
+A missing, invalid, or revoked key returns `401` with
+`WWW-Authenticate: IntegrationKey`. A dashboard read that overlaps a settings
+change can return `409` Problem Details with
+`"detail": "Thermostat settings changed while reading the dashboard. Retry the request."`
+An unexpected API failure returns `500` instead of empty readings.
+
+The [separate HomeApp change](https://github.com/seekdavidlee/homeapp/issues/69)
+owns the HTTPS origin, protected key, polling interval, connection test,
+enable/disable setting, and link back to the Home Energy UI. On a failed
+refresh, retain the last successful summary and mark it stale. Clear the
+summary when the origin or key changes and clear the refresh warning after a
+successful request. Keep the legacy HomeApp integration available until cutover
+is verified.
 
 ## Honeywell TCC thermostat collection
 
