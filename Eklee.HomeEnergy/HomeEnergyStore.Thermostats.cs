@@ -135,7 +135,7 @@ internal sealed partial class HomeEnergyStore
     }
 
     internal async Task<(long Revision, bool Enabled, IReadOnlyList<ThermostatHistoryDeviceResponse> Devices)>
-        ReadThermostatHistoryAsync(CancellationToken cancellationToken)
+        ReadThermostatHistoryAsync(CancellationToken cancellationToken, int samplesPerDevice = 3)
     {
         await using var connection = await OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
@@ -147,11 +147,12 @@ internal sealed partial class HomeEnergyStore
             LEFT JOIN hvac_readings r ON r.rowid IN (
                 SELECT recent.rowid FROM hvac_readings recent
                 WHERE recent.device_id = d.id AND recent.account_generation = d.account_generation
-                ORDER BY recent.observed DESC LIMIT 3
+                ORDER BY recent.observed DESC LIMIT $samplesPerDevice
             )
             WHERE s.id = 1
             ORDER BY d.name, d.id, r.observed DESC;
             """;
+        Add(command, "$samplesPerDevice", samplesPerDevice);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
             throw new InvalidDataException("Thermostat settings row is missing.");
@@ -176,6 +177,16 @@ internal sealed partial class HomeEnergyStore
         } while (await reader.ReadAsync(cancellationToken));
 
         return (revision, enabled, devices);
+    }
+
+    internal async Task<bool> IsThermostatRevisionCurrentAsync(long revision, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT revision FROM thermostat_settings WHERE id = 1;";
+        return await command.ExecuteScalarAsync(ct) is long current
+            ? current == revision
+            : throw new InvalidDataException("Thermostat settings row is missing.");
     }
 
     internal async IAsyncEnumerable<HvacReportRow> ReadHvacReportRowsAsync(DateTimeOffset start, DateTimeOffset end,
