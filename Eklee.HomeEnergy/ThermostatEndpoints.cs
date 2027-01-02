@@ -1,5 +1,6 @@
 namespace Eklee.HomeEnergy;
 
+using System.Globalization;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
@@ -24,6 +25,10 @@ internal static class ThermostatEndpoints
         endpoints.MapGet("/recent-readings", GetRecentReadingsAsync)
             .WithSummary("Get recent thermostat readings")
             .WithDescription("Returns up to three saved readings per active-account thermostat, newest first, with freshness and collector errors.");
+        endpoints.MapGet("/runtime-report", GetRuntimeReportAsync)
+            .WithName("GetHvacRuntimeReport")
+            .WithSummary("Get estimated HVAC runtime and temperature history")
+            .WithDescription("Returns hourly or daily buckets in the home time zone, for all current-account thermostats.");
         endpoints.MapPut("/account", SaveAccountAsync).WithMetadata(new RequestSizeLimitAttribute(8192));
         endpoints.MapPut("/collection", SaveCollectionAsync).WithMetadata(new RequestSizeLimitAttribute(8192));
         endpoints.MapGet("/weather-locations", FindWeatherLocationsAsync)
@@ -37,6 +42,31 @@ internal static class ThermostatEndpoints
             .Produces<HvacDevice[]>()
             .Produces(StatusCodes.Status409Conflict)
             .ProducesProblem(StatusCodes.Status502BadGateway);
+    }
+
+    private static async Task<Results<Ok<HvacReportResponse>, ValidationProblem>> GetRuntimeReportAsync(
+        string? date, string? period, IHvacReports reports, TimeZoneInfo zone, TimeProvider clock, CancellationToken ct)
+    {
+        var selectedDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(clock.GetUtcNow(), zone).DateTime);
+        if (date is not null && (!DateOnly.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out selectedDate) || selectedDate.Year is < 2 or > 9998))
+            return TypedResults.ValidationProblem(new Dictionary<string, string[]>
+            {
+                ["date"] = ["Choose a valid date in yyyy-MM-dd format between years 2 and 9998."],
+            });
+        var selectedPeriod = period switch
+        {
+            null or "daily" => (HvacPeriod?)HvacPeriod.Daily,
+            "weekly" => HvacPeriod.Weekly,
+            "monthly" => HvacPeriod.Monthly,
+            _ => null,
+        };
+        if (selectedPeriod is not { } view)
+            return TypedResults.ValidationProblem(new Dictionary<string, string[]>
+            {
+                ["period"] = ["Choose daily, weekly, or monthly."],
+            });
+        return TypedResults.Ok(await reports.ReadAsync(selectedDate, view, zone, ct));
     }
 
     private static async Task<Ok<ThermostatHistoryResponse>> GetRecentReadingsAsync(HomeEnergyStore store,

@@ -1,10 +1,13 @@
 namespace Eklee.HomeEnergy;
 
+using System.Runtime.CompilerServices;
 using Microsoft.Data.Sqlite;
 
 internal sealed record ThermostatSettings(long Revision, string? Account, bool Enabled, double? Latitude, double? Longitude);
 internal sealed record LatestHvacReading(long Id, string Name, DateTimeOffset? Observed, HvacReading? Reading, double? OutdoorCelsius);
 internal sealed record PreviousHvacReading(DateTimeOffset Observed, HvacActivity? Activity);
+internal sealed record HvacReportRow(long Id, string Name, DateTimeOffset? Observed, double? IndoorCelsius,
+    double? OutdoorCelsius, DateTimeOffset? RuntimeStart, HvacActivity? RuntimeActivity);
 
 internal sealed partial class HomeEnergyStore
 {
@@ -173,6 +176,44 @@ internal sealed partial class HomeEnergyStore
         } while (await reader.ReadAsync(cancellationToken));
 
         return (revision, enabled, devices);
+    }
+
+    internal async IAsyncEnumerable<HvacReportRow> ReadHvacReportRowsAsync(DateTimeOffset start, DateTimeOffset end,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT d.id, d.name, r.observed, r.temperature, r.unit, r.outdoor_celsius, r.runtime_start, r.runtime_activity
+            FROM thermostat_settings s
+            JOIN hvac_devices d ON d.account_generation = s.account_generation
+            LEFT JOIN hvac_readings r ON r.device_id = d.id AND r.account_generation = d.account_generation
+                AND r.observed >= $start AND r.observed < $lookahead
+                AND (r.observed < $end OR r.runtime_start < $end)
+            WHERE s.id = 1
+            ORDER BY r.observed, d.id;
+            """;
+        Add(command, "$start", start.ToUnixTimeMilliseconds());
+        Add(command, "$end", end.ToUnixTimeMilliseconds());
+        Add(command, "$lookahead", (end + ThermostatCollector.Freshness).ToUnixTimeMilliseconds());
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var id = reader.GetInt64(0);
+            var name = reader.GetString(1);
+            if (reader.IsDBNull(2))
+            {
+                yield return new(id, name, null, null, null, null, null);
+                continue;
+            }
+
+            var indoor = reader.GetDouble(3);
+            if (reader.GetString(4) == "F")
+                indoor = (indoor - 32) * 5 / 9;
+            yield return new(id, name, DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(2)), indoor,
+                ReadDouble(reader, 5), reader.IsDBNull(6) ? null : DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(6)),
+                reader.IsDBNull(7) ? null : (HvacActivity)reader.GetInt32(7));
+        }
     }
 
     private static HvacReading ReadHvacReading(SqliteDataReader reader) =>

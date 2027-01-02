@@ -330,6 +330,141 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         }
     }
 
+    /// <summary>Matches the observations and assertions in HomeApp's HVAC boundary fixture across all views.</summary>
+    [Theory]
+    [InlineData("daily", 23, 24, "00:00")]
+    [InlineData("weekly", 21, 7, "Dec 21")]
+    [InlineData("monthly", 1, 31, "Dec 1")]
+    public async Task GivenHomeAppObservations_WhenRuntimeReportRequested_MatchesHomeApp(string period, int startDay,
+        int bucketCount, string firstLabel)
+    {
+        const string path = "/api/admin/thermostats/runtime-report";
+        var data = Path.Combine(_root.FullName, "runtime-parity");
+        await using var app = Start(data, privateHttpUpstream: true, reportZone: "UTC");
+        using var admin = CreateClient(app, isAdmin: true, https: false);
+        using var anonymous = CreateClient(app, https: false);
+        using var user = CreateClient(app, isAdmin: false, https: false);
+        using var unauthorized = await anonymous.GetAsync(path);
+        using var forbidden = await user.GetAsync(path);
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthorized.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+
+        var start = new DateTimeOffset(2026, 12, startDay, 0, 0, 0, TimeSpan.Zero);
+        var bucketMinutes = period == "daily" ? 60 : 1440;
+        var boundary = start.AddMinutes(bucketMinutes);
+        var end = start.AddMinutes(bucketMinutes * bucketCount);
+        var connectionString = new SqliteConnectionStringBuilder { DataSource = Path.Combine(data, "home-energy.db") }.ToString();
+        await using var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            INSERT INTO hvac_devices (id, name, account_generation)
+                VALUES (1, 'Downstairs', 1), (2, 'Upstairs', 1), (3, 'Archived', 0);
+            INSERT INTO hvac_readings (device_id, observed, temperature, unit, outdoor_celsius,
+                runtime_start, runtime_activity, account_generation) VALUES
+                (1, $first + 180000, 69.8, 'F', NULL, $first - 120000, 1, 1),
+                (1, $boundary + 180000, 69.8, 'F', 5, $boundary - 120000, 1, 1),
+                (2, $boundary + 180000, 21, 'C', 5, $boundary - 120000, 2, 1),
+                (2, $boundary + 480000, 21, 'C', 9, $boundary + 180000, 0, 1),
+                (2, $end + 180000, 21, 'C', 12, $end - 120000, 2, 1),
+                (3, $boundary + 180000, 50, 'C', 50, $boundary - 120000, 1, 0),
+                (1, $boundary + 780000, 50, 'C', 50, NULL, NULL, 0);
+            """;
+        command.Parameters.AddWithValue("$first", start.ToUnixTimeMilliseconds());
+        command.Parameters.AddWithValue("$boundary", boundary.ToUnixTimeMilliseconds());
+        command.Parameters.AddWithValue("$end", end.ToUnixTimeMilliseconds());
+        await command.ExecuteNonQueryAsync();
+
+        using var response = await admin.GetAsync($"{path}?date=2026-12-23&period={period}");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        var report = await response.Content.ReadFromJsonAsync<HvacReportResponse>();
+        Assert.NotNull(report);
+        Assert.Equal(bucketCount, report.Buckets.Length);
+        Assert.Equal(firstLabel, report.Buckets[0].Label);
+        Assert.Collection(report.Devices, downstairs =>
+        {
+            Assert.Equal("Downstairs", downstairs.Name);
+            Assert.Equal(new HvacRuntimeResponse(5, 0, 0), downstairs.Runtime[0]);
+            Assert.Equal(new HvacRuntimeResponse(3, 0, 0), downstairs.Runtime[1]);
+            Assert.Equal(new HvacRuntimeResponse(8, 0, 0), downstairs.Total);
+            Assert.Null(downstairs.Runtime[2]);
+            Assert.Equal(21d, downstairs.IndoorCelsius[1]!.Value, precision: 8);
+            Assert.Null(downstairs.IndoorCelsius[2]);
+        }, upstairs =>
+        {
+            Assert.Equal("Upstairs", upstairs.Name);
+            Assert.Equal(new HvacRuntimeResponse(0, 7, 5), upstairs.Total);
+            Assert.Equal(new HvacRuntimeResponse(0, 2, 0), upstairs.Runtime[^1]);
+            Assert.Null(upstairs.IndoorCelsius[^1]);
+        });
+        Assert.Null(report.OutdoorCelsius[0]);
+        Assert.Equal(7d, report.OutdoorCelsius[1]);
+        Assert.Null(report.OutdoorCelsius[^1]);
+    }
+
+    /// <summary>Checks both clock changes, missing history, input validation, and OpenAPI metadata.</summary>
+    [Theory]
+    [InlineData("2026-03-08", 23, "01:00", "03:00")]
+    [InlineData("2026-11-01", 25, "01:00 -05:00", "01:00 -06:00")]
+    public async Task GivenChicagoClockChange_WhenEmptyReportRequested_UsesLocalHours(string date, int count,
+        string secondLabel, string thirdLabel)
+    {
+        const string path = "/api/admin/thermostats/runtime-report";
+        await using var app = Start(Path.Combine(_root.FullName, "empty-report"), privateHttpUpstream: true,
+            reportZone: "America/Chicago");
+        using var admin = CreateClient(app, isAdmin: true, https: false);
+        using var response = await admin.GetAsync($"{path}?date={date}");
+        var report = await response.Content.ReadFromJsonAsync<HvacReportResponse>();
+        Assert.NotNull(report);
+        Assert.Equal("America/Chicago", report.TimeZone);
+        Assert.Equal(count, report.Buckets.Length);
+        Assert.Equal(secondLabel, report.Buckets[1].Label);
+        Assert.Equal(thirdLabel, report.Buckets[2].Label);
+        Assert.Empty(report.Devices);
+        Assert.All(report.OutdoorCelsius, value => Assert.Null(value));
+        using var invalidDate = await admin.GetAsync($"{path}?date=2026-02-30");
+        using var invalidPeriod = await admin.GetAsync($"{path}?period=yearly");
+        Assert.Equal(HttpStatusCode.BadRequest, invalidDate.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, invalidPeriod.StatusCode);
+        using var openApi = await admin.GetAsync("/openapi/v1.json");
+        Assert.True((await ReadJsonAsync(openApi)).GetProperty("paths").TryGetProperty(path, out _));
+    }
+
+    /// <summary>Verifies that a date-line change does not move report buckets into a nonexistent day.</summary>
+    [ApiaDateLineFact]
+    public async Task GivenSkippedCalendarDate_WhenDailyReportsRequested_DoesNotBorrowHours()
+    {
+        const string path = "/api/admin/thermostats/runtime-report";
+        await using var app = Start(Path.Combine(_root.FullName, "apia-date-line"), privateHttpUpstream: true,
+            reportZone: "Pacific/Apia");
+        using var admin = CreateClient(app, isAdmin: true, https: false);
+
+        var before = await admin.GetFromJsonAsync<HvacReportResponse>($"{path}?date=2011-12-29");
+        var skipped = await admin.GetFromJsonAsync<HvacReportResponse>($"{path}?date=2011-12-30");
+        var after = await admin.GetFromJsonAsync<HvacReportResponse>($"{path}?date=2011-12-31");
+        Assert.NotNull(before);
+        Assert.NotNull(skipped);
+        Assert.NotNull(after);
+        Assert.Equal(24, before.Buckets.Length);
+        Assert.Equal("23:00", before.Buckets[^1].Label);
+        Assert.Empty(skipped.Buckets);
+        Assert.Equal(24, after.Buckets.Length);
+        Assert.Equal("00:00", after.Buckets[0].Label);
+    }
+
+    private sealed class ApiaDateLineFactAttribute : FactAttribute
+    {
+        public ApiaDateLineFactAttribute()
+        {
+            var transition = new DateTimeOffset(2011, 12, 30, 10, 0, 0, TimeSpan.Zero);
+            if (!TimeZoneInfo.TryFindSystemTimeZoneById("Pacific/Apia", out var zone) ||
+                TimeZoneInfo.ConvertTime(transition, zone).Day != 31 ||
+                TimeZoneInfo.ConvertTime(transition.AddMinutes(-1), zone).Day != 29)
+                Skip = "The system time-zone database does not contain Apia's 2011 date-line change.";
+        }
+    }
+
     /// <summary>Verifies ZIP validation, exact US matches, and administrator-only lookup without saving.</summary>
     [Fact]
     public async Task GivenWeatherZipLookup_WhenRequested_ReturnsOnlyExactUsMatchesWithoutSaving()
@@ -487,7 +622,7 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
 
     private WebApplicationFactory<Program> Start(string storagePath, string? webRoot = null, bool privateHttpUpstream = false,
         ThermostatCollectorTests.Provider? thermostatProvider = null, HttpMessageHandler? zipLookupHandler = null,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null, string? reportZone = null)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -501,6 +636,8 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         {
             settings["ReverseProxy:PrivateHttpUpstream"] = "true";
         }
+        if (reportZone is not null)
+            settings["Thermostats:HomeTimeZone"] = reportZone;
 
         var app = new HomeEnergyFactory(settings).WithWebHostBuilder(builder =>
         {

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, test, vi } from 'vitest';
 import { App } from './App';
@@ -98,4 +98,44 @@ test.each([
 
   await screen.findByText(message);
   expect(screen.queryByText('API connected')).toBeNull();
+});
+
+test('runtime reports compare selected thermostats and distinguish missing coverage from zero', async () => {
+  const runtime = { heating: 5, cooling: 0, idle: 0 };
+  const adminFetch = vi.fn((path: string) => {
+    if (path === '/api/auth/session') return Promise.resolve(new Response(null, { status: 204 }));
+    if (path === '/api/admin/thermostats/recent-readings') return Promise.resolve(Response.json({ enabled: false }));
+    const query = new URLSearchParams(path.split('?')[1]);
+    return Promise.resolve(Response.json({
+      date: query.get('date') ?? '2026-11-01',
+      timeZone: 'America/Chicago',
+      buckets: [{ label: '01:00 -05:00', minutes: 60 }, { label: '01:00 -06:00', minutes: 60 }],
+      devices: [
+        { id: 1, name: 'Downstairs', total: runtime, runtime: [runtime, null], indoorCelsius: [21, null] },
+        { id: 2, name: 'Upstairs', total: null, runtime: [null, null], indoorCelsius: [null, null] },
+      ],
+      outdoorCelsius: [0, null],
+    }));
+  });
+  vi.mocked(loadBrowserAuth).mockResolvedValue({
+    signedIn: true, adminFetch, signIn: vi.fn(), signOut: vi.fn(),
+  });
+  render(<MemoryRouter><App /></MemoryRouter>);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Show HVAC runtime reports' }));
+  const downstairs = await screen.findByRole('table', { name: 'Downstairs (TCC 1) runtime and temperature' });
+  expect(screen.getByText('Home time zone: America/Chicago')).toBeTruthy();
+  expect(within(downstairs).getByText(/Cooling 0 min/)).toBeTruthy();
+  expect(within(downstairs).getByText('No coverage')).toBeTruthy();
+  expect(within(downstairs).getByText('0')).toBeTruthy();
+  expect(within(downstairs).getAllByText('Unavailable')).toHaveLength(2);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Upstairs (TCC 2)' }));
+  expect(screen.queryByRole('table', { name: 'Upstairs (TCC 2) runtime and temperature' })).toBeNull();
+
+  fireEvent.change(screen.getByLabelText('Report date'), { target: { value: '2026-11-03' } });
+  fireEvent.change(screen.getByLabelText('Report period'), { target: { value: 'weekly' } });
+  await screen.findByRole('table', { name: 'Downstairs (TCC 1) runtime and temperature' });
+  expect(adminFetch).toHaveBeenLastCalledWith('/api/admin/thermostats/runtime-report?period=weekly&date=2026-11-03',
+    { signal: expect.any(AbortSignal) });
+  expect(screen.queryByRole('table', { name: 'Upstairs (TCC 2) runtime and temperature' })).toBeNull();
 });
