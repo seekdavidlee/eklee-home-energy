@@ -61,6 +61,14 @@ function Get-SkillCommitIssue {
     return $BranchIssue
 }
 
+function Get-SkillIssueReferences {
+    param([AllowEmptyString()][string]$Text)
+
+    foreach ($Reference in [regex]::Matches($Text, '(?m)^Refs #([1-9][0-9]*)[ \t]*\r?$')) {
+        $Reference.Groups[1].Value
+    }
+}
+
 function Assert-SkillCommitIssueReference {
     [CmdletBinding()]
     param(
@@ -68,8 +76,8 @@ function Assert-SkillCommitIssueReference {
         [Parameter(Mandatory)][ValidateRange(1, [int]::MaxValue)][int]$IssueNumber
     )
 
-    if ($Message -cnotmatch "#${IssueNumber}(?![0-9])") {
-        throw "Commit message must include '#$IssueNumber'."
+    if ((Get-SkillIssueReferences -Text $Message) -cnotcontains "$IssueNumber") {
+        throw "Commit message must include a standalone 'Refs #$IssueNumber' line."
     }
 }
 

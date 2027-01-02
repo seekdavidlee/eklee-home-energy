@@ -104,11 +104,10 @@ function Get-ReleaseClosingIssues {
     param([string]$Repository, [string]$Source, [string]$Head)
 
     $Numbers = [System.Collections.Generic.HashSet[int]]::new()
-    $ReferencePattern = '(?m)^Refs #([1-9][0-9]*)[ \t]*\r?$'
     $Commits = (Invoke-SkillCommand git @('rev-list', "refs/remotes/origin/main..$Head")) -split "`n"
     foreach ($Commit in $Commits | Where-Object { $_ }) {
         $Message = Invoke-SkillCommand git @('show', '-s', '--format=%B', $Commit)
-        $CommitReferences = [regex]::Matches($Message, $ReferencePattern)
+        $CommitReferences = @(Get-SkillIssueReferences -Text $Message)
         $Pages = Invoke-SkillJson @(
             'api', '--method', 'GET', '--paginate', '--slurp', "repos/$Repository/commits/$Commit/pulls?per_page=100"
         )
@@ -119,9 +118,9 @@ function Get-ReleaseClosingIssues {
         if ($Merged.Count -ne 1) {
             throw "Commit $Commit has no unique associated PR merged into '$Source'. Verify the association before retrying."
         }
-        $References = [regex]::Matches([string]$Merged[0].body, $ReferencePattern)
+        $References = @(Get-SkillIssueReferences -Text ([string]$Merged[0].body))
         if ($References.Count -eq 0) { $References = $CommitReferences }
-        foreach ($Reference in $References) { $null = $Numbers.Add([int]$Reference.Groups[1].Value) }
+        foreach ($Reference in $References) { $null = $Numbers.Add([int]$Reference) }
     }
     foreach ($Number in $Numbers | Sort-Object) {
         $Issue = Invoke-SkillJson @('api', '--method', 'GET', "repos/$Repository/issues/$Number")
@@ -189,6 +188,9 @@ if ($MyInvocation.InvocationName -ne '.') {
         }
         $ResolvedIssue = Get-SkillCommitIssue -Source $Context.Source -IssueNumber $IssueNumber
         if ($ResolvedIssue) {
+            if ((Get-SkillIssueReferences -Text $Body) -cnotcontains "$ResolvedIssue") {
+                throw "PR body must include a standalone 'Refs #$ResolvedIssue' line."
+            }
             $Commits = @((Invoke-SkillCommand git @(
                 'rev-list', '--no-merges', "refs/remotes/origin/$($Routing.Base)..HEAD"
             )) -split "`n" | Where-Object { $_ })

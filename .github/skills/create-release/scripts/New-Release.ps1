@@ -15,7 +15,7 @@
     successful live run, the script checks out the new release branch. Release
     publication is owned by the branch workflow.
 
-    The preflight requires local main to be reachable from origin/main, a clean
+    The preflight requires local main to match the live origin main tip, a clean
     working tree unless -Force is supplied, npm, and a local main checkout whenever
     -Force is used. It also requires no matching local or remote release branch
     and an authenticated GitHub CLI account with repository write access. It does
@@ -538,10 +538,10 @@ function Invoke-ReleasePreparation {
         }
 
         $null = Invoke-Git -Arguments @('show-ref', '--verify', '--quiet', 'refs/heads/main')
-        $null = Invoke-Git -Arguments @('show-ref', '--verify', '--quiet', 'refs/remotes/origin/main')
-        $mainIsPublished = Invoke-Git -Arguments @('merge-base', '--is-ancestor', 'main', 'origin/main') -AllowedExitCodes @(0, 1)
-        if ($mainIsPublished.ExitCode -ne 0) {
-            throw 'Local main is not reachable from origin/main. Update or reconcile main before preparing a release.'
+        $targetCommit = ((Invoke-Git -Arguments @('rev-parse', 'refs/heads/main^{commit}')).Output -join '').Trim()
+        $remoteMain = ((Invoke-Git -Arguments @('ls-remote', '--exit-code', 'origin', 'refs/heads/main')).Output -join '').Trim()
+        if ($remoteMain -cne "$targetCommit`trefs/heads/main") {
+            throw 'Local main does not match the current origin main tip. Update or reconcile main before preparing a release.'
         }
 
         $null = Invoke-Git -Arguments @('remote', 'get-url', 'origin')
@@ -573,7 +573,6 @@ function Invoke-ReleasePreparation {
         }
         Assert-GitHubRepositoryWriteAccess -Repository $repository
 
-        $targetCommit = ((Invoke-Git -Arguments @('rev-parse', 'main^{commit}')).Output -join '').Trim()
         $branchCreated = $false
         $localChangesDetected = $false
         $localChangesIncluded = $false
@@ -588,7 +587,7 @@ function Invoke-ReleasePreparation {
         )
         Assert-MutationApproved -Approved $createBranchApproved -IsWhatIf $WhatIfPreference -Action 'creating the release branch'
         if ($createBranchApproved) {
-            $null = Invoke-Git -Arguments @('branch', $releaseBranch, 'main')
+            $null = Invoke-Git -Arguments @('branch', $releaseBranch, $targetCommit)
             $branchCreated = $true
         }
 
