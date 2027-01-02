@@ -1,20 +1,24 @@
 import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
-import { Alert, AppBar, Box, Button, CircularProgress, Container, IconButton, List, ListItemButton, ListItemIcon, ListItemText, Paper, Stack, Toolbar, Tooltip, Typography } from '@mui/material';
+import { Alert, AppBar, Box, Button, CircularProgress, Container, IconButton, List, ListItemButton, ListItemIcon, ListItemText, Stack, Toolbar, Tooltip, Typography } from '@mui/material';
 import HomeOutlined from '@mui/icons-material/HomeOutlined';
 import Login from '@mui/icons-material/Login';
 import Logout from '@mui/icons-material/Logout';
 import SettingsOutlined from '@mui/icons-material/SettingsOutlined';
+import ThermostatOutlined from '@mui/icons-material/ThermostatOutlined';
 import VpnKeyOutlined from '@mui/icons-material/VpnKeyOutlined';
 import { Navigate, NavLink, Outlet, Route, Routes, useLocation, useMatch } from 'react-router-dom';
 import { version } from '../package.json';
 import { loadBrowserAuth } from './auth';
+import { Dashboard } from './Dashboard';
 
 const Integrations = lazy(async () => ({ default: (await import('./Integrations')).Integrations }));
+const Thermostats = lazy(async () => ({ default: (await import('./Thermostats')).Thermostats }));
 const integrationsPath = '/settings/integrations';
+const thermostatsPath = '/settings/thermostats';
 const adminRequired = 'Administrator sign-in is required to view integrations.';
 const selected = { '&.active': { bgcolor: 'action.selected' } };
 
-class IntegrationsBoundary extends Component<{ children: ReactNode }> {
+class SettingsBoundary extends Component<{ children: ReactNode; section: string }> {
   state = { failed: false };
 
   static getDerivedStateFromError() {
@@ -23,7 +27,7 @@ class IntegrationsBoundary extends Component<{ children: ReactNode }> {
 
   render() {
     return this.state.failed
-      ? <Alert severity="error">Integrations could not be displayed. Reload to try again.</Alert>
+      ? <Alert severity="error">{this.props.section} could not be displayed. Reload to try again.</Alert>
       : this.props.children;
   }
 }
@@ -68,6 +72,10 @@ function SettingsLayout() {
           <ListItemIcon sx={{ minWidth: 36, color: 'inherit' }}><VpnKeyOutlined fontSize="small" /></ListItemIcon>
           <ListItemText primary="Integrations" />
         </ListItemButton>
+        <ListItemButton component={NavLink} to={thermostatsPath} end sx={{ borderRadius: 1, ...selected }}>
+          <ListItemIcon sx={{ minWidth: 36, color: 'inherit' }}><ThermostatOutlined fontSize="small" /></ListItemIcon>
+          <ListItemText primary="Thermostats" />
+        </ListItemButton>
       </List>
       <Outlet />
     </Box>
@@ -83,23 +91,34 @@ export function App() {
   const { pathname, search } = useLocation();
   const settingsIndex = useMatch('/settings');
   const integrations = useMatch(integrationsPath);
-  const viewingSettings = settingsIndex || integrations;
+  const thermostats = useMatch(thermostatsPath);
+  const viewingSettings = settingsIndex || integrations || thermostats;
+  const settingsAccessMessage = thermostats ? 'Administrator sign-in is required to view thermostats.' : adminRequired;
+  const showSignedOutHealth = (session !== undefined || !!sessionError) && !session?.signedIn;
 
   useEffect(() => {
+    if (!showSignedOutHealth) return;
+    const lifetime = new AbortController();
     async function checkHealth() {
       try {
-        const response = await fetch('/api/health', { signal: AbortSignal.timeout(5000) });
+        const response = await fetch('/api/health', {
+          signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)]),
+        });
         if (!response.ok || (await response.json())?.status !== 'ok') {
           throw new Error(`Unexpected health response (HTTP ${response.status})`);
         }
-        setStatus('connected');
+        if (!lifetime.signal.aborted) setStatus('connected');
       } catch (error) {
+        if (lifetime.signal.aborted) return;
         console.error('Health check failed', error);
         setStatus('unavailable');
       }
     }
     void checkHealth();
+    return () => lifetime.abort();
+  }, [showSignedOutHealth]);
 
+  useEffect(() => {
     async function checkSession() {
       try {
         const current = await loadBrowserAuth();
@@ -147,35 +166,32 @@ export function App() {
     {session?.signedIn ? <Routes>
       <Route element={<AppLayout showSettings={isAdmin === true} signingOut={interaction === 'signOut'} sessionError={sessionError}
         signOut={() => { void interact(session, 'signOut'); }} />}>
-        <Route index element={<Stack spacing={2}>
-          <Typography variant="h1">Dashboard</Typography>
-          <Paper variant="outlined" sx={{ p: 2 }}>
-            <Stack spacing={1}>
-              <Typography variant="h2">Connectivity</Typography>
-              {health}
-            </Stack>
-          </Paper>
-        </Stack>} />
+        <Route index element={<Dashboard adminFetch={session.adminFetch} isAdmin={isAdmin} />} />
         <Route path="settings" element={isAdmin ? <SettingsLayout /> : <Stack spacing={2}>
           <Typography variant="h1">Settings</Typography>
           {isAdmin === undefined ? <CircularProgress size={24} aria-label="Checking administrator access" />
-            : <Alert severity="warning">{adminRequired}</Alert>}
+            : <Alert severity="warning">{settingsAccessMessage}</Alert>}
         </Stack>}>
           <Route index element={<Navigate to="integrations" replace />} />
-          <Route path="integrations" element={<IntegrationsBoundary>
+          <Route path="integrations" element={<SettingsBoundary section="Integrations" key="integrations">
             <Suspense fallback={<CircularProgress size={24} aria-label="Loading integrations" />}>
               <Integrations adminFetch={session.adminFetch} />
             </Suspense>
-          </IntegrationsBoundary>} />
+          </SettingsBoundary>} />
+          <Route path="thermostats" element={<SettingsBoundary section="Thermostats" key="thermostats">
+            <Suspense fallback={<CircularProgress size={24} aria-label="Loading thermostats" />}>
+              <Thermostats adminFetch={session.adminFetch} />
+            </Suspense>
+          </SettingsBoundary>} />
         </Route>
       </Route>
     </Routes> : <Container component="main" maxWidth="sm"
       sx={{ flex: 1, display: 'grid', placeItems: 'center', p: { xs: 2, sm: 3 } }}>
       <Stack spacing={2} sx={{ alignItems: 'center', textAlign: 'center' }}>
         <Typography variant="h1">Home Energy</Typography>
-        {health}
+        {showSignedOutHealth && health}
         {error}
-        {viewingSettings && session !== undefined && <Alert severity="warning">{adminRequired}</Alert>}
+        {viewingSettings && session !== undefined && <Alert severity="warning">{settingsAccessMessage}</Alert>}
         {session && <Button variant="contained" startIcon={<Login />} disabled={!!interaction}
           onClick={() => { void interact(session, 'signIn'); }}>
           {interaction === 'signIn' ? 'Opening sign-in...' : 'Sign in with Microsoft'}

@@ -242,12 +242,218 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         await using var history = await query.ExecuteReaderAsync();
         Assert.True(await history.ReadAsync());
         Assert.Equal("20270101184140", history.GetString(0));
+        Assert.True(await history.ReadAsync());
+        Assert.Equal("20270101210000", history.GetString(0));
+        Assert.True(await history.ReadAsync());
+        Assert.Equal("20270102030000", history.GetString(0));
         Assert.False(await history.ReadAsync());
     }
 
-    /// <summary>Verifies the initial migration can be rolled back and reapplied.</summary>
     [Fact]
-    public async Task GivenInitialMigration_WhenRolledBack_StartupReappliesIt()
+    public async Task ThermostatSetupRequiresAdminAndDoesNotEnableCollection()
+    {
+        const string path = "/api/admin/thermostats";
+        await using var app = Start(Path.Combine(_root.FullName, "thermostat-admin"));
+        using var anonymous = CreateClient(app);
+        using var user = CreateClient(app, isAdmin: false);
+        using var admin = CreateClient(app, isAdmin: true);
+        using var unauthorized = await anonymous.GetAsync(path);
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthorized.StatusCode);
+        using var forbidden = await user.PutAsJsonAsync($"{path}/account", new { username = "test", password = "test-only" });
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+        using var created = await admin.PutAsJsonAsync($"{path}/account", new { username = "test-account", password = "test-only" });
+        Assert.Equal(HttpStatusCode.NoContent, created.StatusCode);
+        using var enable = await admin.PutAsJsonAsync($"{path}/collection", new { enabled = true });
+        Assert.Equal(HttpStatusCode.Conflict, enable.StatusCode);
+        using var get = await admin.GetAsync(path);
+        var json = await ReadJsonAsync(get);
+        Assert.True(json.GetProperty("configured").GetBoolean());
+        Assert.False(json.GetProperty("enabled").GetBoolean());
+        Assert.DoesNotContain("test-only", json.GetRawText());
+        Assert.DoesNotContain("test-account", json.GetRawText());
+    }
+
+    /// <summary>Verifies that only administrators see up to three readings per device while collection is enabled.</summary>
+    [Fact]
+    public async Task GivenThermostatHistory_WhenRequested_ReturnsOnlyThreeLatestSamplesPerDevice()
+    {
+        const string path = "/api/admin/thermostats/recent-readings";
+        var data = Path.Combine(_root.FullName, "thermostat-history");
+        await using var app = Start(data, privateHttpUpstream: true);
+        using var anonymous = CreateClient(app, https: false);
+        using var user = CreateClient(app, isAdmin: false, https: false);
+        using var admin = CreateClient(app, isAdmin: true, https: false);
+        using var unauthorized = await anonymous.GetAsync(path);
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthorized.StatusCode);
+        using var forbidden = await user.GetAsync(path);
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+
+        var connectionString = new SqliteConnectionStringBuilder { DataSource = Path.Combine(data, "home-energy.db") }.ToString();
+        await using var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE thermostat_settings SET enabled = 1 WHERE id = 1;
+            INSERT INTO hvac_devices (id, name, account_generation)
+                VALUES (1, 'Downstairs', 1), (2, 'Upstairs', 1), (3, 'Workshop', 1), (4, 'Archived', 0);
+            INSERT INTO hvac_readings (device_id, observed, temperature, unit, account_generation) VALUES
+                (1, 1000, 69, 'F', 1), (1, 4000, 72, 'F', 1), (1, 2000, 70, 'F', 1), (1, 3000, 71, 'F', 1),
+                (2, 1000, 20, 'C', 1), (2, 3000, 22, 'C', 1), (2, 2000, 21, 'C', 1), (2, 4000, 23, 'C', 1),
+                (1, 5000, 99, 'F', 0), (4, 4000, 99, 'F', 0);
+            """;
+        await command.ExecuteNonQueryAsync();
+
+        using var enabled = await admin.GetAsync(path);
+        Assert.True(enabled.Headers.CacheControl?.NoStore);
+        var result = await ReadJsonAsync(enabled);
+        Assert.True(result.GetProperty("enabled").GetBoolean());
+        Assert.Collection(result.GetProperty("devices").EnumerateArray(),
+            device => CheckDevice(device, "Downstairs", 72, 71, 70),
+            device => CheckDevice(device, "Upstairs", 23, 22, 21),
+            device => CheckDevice(device, "Workshop"));
+
+        using var stop = await admin.PutAsJsonAsync("/api/admin/thermostats/collection", new { enabled = false });
+        Assert.Equal(HttpStatusCode.NoContent, stop.StatusCode);
+        using var disabled = await admin.GetAsync(path);
+        var stopped = await ReadJsonAsync(disabled);
+        Assert.False(stopped.GetProperty("enabled").GetBoolean());
+        Assert.Empty(stopped.GetProperty("devices").EnumerateArray());
+
+        static void CheckDevice(JsonElement device, string name, params double[] temperatures)
+        {
+            Assert.Equal(name, device.GetProperty("name").GetString());
+            var readings = device.GetProperty("readings").EnumerateArray().ToArray();
+            Assert.Equal(temperatures, readings.Select(sample => sample.GetProperty("reading").GetProperty("temperature").GetDouble()));
+            Assert.Equal(new long[] { 4000, 3000, 2000 }.Take(temperatures.Length),
+                readings.Select(sample => sample.GetProperty("observed").GetDateTimeOffset().ToUnixTimeMilliseconds()));
+            Assert.All(readings, sample => Assert.True(sample.GetProperty("stale").GetBoolean()));
+        }
+    }
+
+    /// <summary>Verifies ZIP validation, exact US matches, and administrator-only lookup without saving.</summary>
+    [Fact]
+    public async Task GivenWeatherZipLookup_WhenRequested_ReturnsOnlyExactUsMatchesWithoutSaving()
+    {
+        const string path = "/api/admin/thermostats";
+        var provider = new ZipLookupHandler();
+        await using var app = Start(Path.Combine(_root.FullName, "weather-location"), privateHttpUpstream: true,
+            zipLookupHandler: provider);
+        using var admin = CreateClient(app, isAdmin: true, https: false);
+        using var user = CreateClient(app, isAdmin: false, https: false);
+        using var forbidden = await user.GetAsync($"{path}/weather-locations?zip=02108");
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+        using var invalid = await admin.GetAsync($"{path}/weather-locations?zip=2108");
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        Assert.Empty(provider.Queries);
+
+        using var found = await admin.GetAsync($"{path}/weather-locations?zip=02108");
+        Assert.Equal(HttpStatusCode.OK, found.StatusCode);
+        Assert.Equal("?name=02108&countryCode=US&count=100", Assert.Single(provider.Queries));
+        var match = Assert.Single((await ReadJsonAsync(found)).EnumerateArray());
+        Assert.Equal("Boston", match.GetProperty("city").GetString());
+        Assert.Equal("Massachusetts", match.GetProperty("state").GetString());
+        Assert.Equal(42.36, match.GetProperty("latitude").GetDouble());
+        Assert.Equal(-71.06, match.GetProperty("longitude").GetDouble());
+
+        using var missing = await admin.GetAsync($"{path}/weather-locations?zip=00000");
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        using var status = await admin.GetAsync(path);
+        Assert.Equal(JsonValueKind.Null, (await ReadJsonAsync(status)).GetProperty("latitude").ValueKind);
+    }
+
+    private sealed class ZipLookupHandler : HttpMessageHandler
+    {
+        internal List<string> Queries { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Queries.Add(request.RequestUri!.Query);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                    {"results":[
+                        {"name":"Boston","admin1":"Massachusetts","country_code":"US","postcodes":["02108"],"latitude":42.36,"longitude":-71.06},
+                        {"name":"Partial","admin1":"Massachusetts","country_code":"US","postcodes":["021080"],"latitude":42.36,"longitude":-71.06},
+                        {"name":"Foreign","admin1":"Ontario","country_code":"CA","postcodes":["02108"],"latitude":45.0,"longitude":-75.0}
+                    ]}
+                    """, System.Text.Encoding.UTF8, "application/json"),
+            });
+        }
+    }
+
+    /// <summary>Verifies discovery starts the hosted poller only when it finds devices, without deployment configuration.</summary>
+    [Theory]
+    [InlineData(false, false, HttpStatusCode.OK, true)]
+    [InlineData(true, false, HttpStatusCode.OK, false)]
+    [InlineData(false, true, HttpStatusCode.BadGateway, false)]
+    public async Task GivenSavedAccount_WhenTested_StartsCollectionOnlyAfterSuccessfulDiscovery(
+        bool noDevices, bool providerUnavailable, HttpStatusCode expectedStatus, bool starts)
+    {
+        const string path = "/api/admin/thermostats";
+        var provider = new ThermostatCollectorTests.Provider { NoDevices = noDevices, ProviderUnavailable = providerUnavailable };
+        var clock = new ThermostatCollectorTests.TestClock();
+        await using var app = Start(Path.Combine(_root.FullName, "thermostat-test"), privateHttpUpstream: true,
+            thermostatProvider: provider, clock: clock);
+        using var admin = CreateClient(app, isAdmin: true, https: false);
+        using var account = await admin.PutAsJsonAsync($"{path}/account", new { username = "test", password = "test-only" });
+        Assert.Equal(HttpStatusCode.NoContent, account.StatusCode);
+        using var before = await admin.GetAsync(path);
+        Assert.False((await ReadJsonAsync(before)).GetProperty("enabled").GetBoolean());
+        using var bypass = await admin.PutAsJsonAsync($"{path}/collection", new { enabled = true });
+        Assert.Equal(HttpStatusCode.Conflict, bypass.StatusCode);
+
+        using var test = await admin.PostAsync($"{path}/test", null);
+        Assert.Equal(expectedStatus, test.StatusCode);
+        if (expectedStatus == HttpStatusCode.OK)
+            Assert.Equal(noDevices ? 0 : 2, (await ReadJsonAsync(test)).GetArrayLength());
+        using var after = await admin.GetAsync(path);
+        Assert.Equal(starts, (await ReadJsonAsync(after)).GetProperty("enabled").GetBoolean());
+        if (!starts)
+            return;
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (true)
+        {
+            using var status = await admin.GetAsync(path, deadline.Token);
+            var readings = (await ReadJsonAsync(status)).GetProperty("devices");
+            if (readings.GetArrayLength() == 2 && readings.EnumerateArray().All(device => !device.GetProperty("stale").GetBoolean()))
+                break;
+            await Task.Delay(TimeSpan.FromMilliseconds(50), deadline.Token);
+        }
+
+        clock.Advance(ThermostatCollector.Freshness);
+        using var atLimit = await admin.GetAsync($"{path}/recent-readings");
+        Assert.All((await ReadJsonAsync(atLimit)).GetProperty("devices").EnumerateArray(), device =>
+            Assert.False(Assert.Single(device.GetProperty("readings").EnumerateArray()).GetProperty("stale").GetBoolean()));
+
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        using var pastLimit = await admin.GetAsync($"{path}/recent-readings");
+        Assert.All((await ReadJsonAsync(pastLimit)).GetProperty("devices").EnumerateArray(), device =>
+            Assert.True(Assert.Single(device.GetProperty("readings").EnumerateArray()).GetProperty("stale").GetBoolean()));
+
+        var collector = app.Services.GetRequiredService<ThermostatCollector>();
+        await collector.PollAsync(deadline.Token);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        provider.Partial = true;
+        await collector.PollAsync(deadline.Token);
+        using var partial = await admin.GetAsync($"{path}/recent-readings");
+        var current = await ReadJsonAsync(partial);
+        Assert.Equal(ThermostatCollector.ProviderError, current.GetProperty("error").GetString());
+        var devices = current.GetProperty("devices").EnumerateArray().ToArray();
+        Assert.False(devices.Single(device => device.GetProperty("id").GetInt64() == 1)
+            .GetProperty("readings")[0].GetProperty("stale").GetBoolean());
+        Assert.True(devices.Single(device => device.GetProperty("id").GetInt64() == 2)
+            .GetProperty("readings")[0].GetProperty("stale").GetBoolean());
+
+        using var stopped = await admin.PutAsJsonAsync($"{path}/collection", new { enabled = false });
+        Assert.Equal(HttpStatusCode.NoContent, stopped.StatusCode);
+        using var final = await admin.GetAsync(path);
+        Assert.False((await ReadJsonAsync(final)).GetProperty("enabled").GetBoolean());
+    }
+
+    /// <summary>Verifies the migrations can be rolled back in reverse order and reapplied.</summary>
+    [Fact]
+    public async Task GivenMigrations_WhenRolledBackInReverseOrder_StartupReappliesThem()
     {
         var data = Path.Combine(_root.FullName, "data");
         await using (var app = Start(data))
@@ -264,9 +470,12 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
             await using var transaction = connection.BeginTransaction();
             await using var command = connection.CreateCommand();
             command.Transaction = transaction;
-            command.CommandText = await File.ReadAllTextAsync(
-                Path.Combine(AppContext.BaseDirectory, "database", "20270101184140", "rollback.sql"));
-            await command.ExecuteNonQueryAsync();
+            foreach (var version in new[] { "20270102030000", "20270101210000", "20270101184140" })
+            {
+                command.CommandText = await File.ReadAllTextAsync(
+                    Path.Combine(AppContext.BaseDirectory, "database", version, "rollback.sql"));
+                await command.ExecuteNonQueryAsync();
+            }
             await transaction.CommitAsync();
         }
 
@@ -276,7 +485,9 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         Assert.Empty((await ReadJsonAsync(list)).EnumerateArray());
     }
 
-    private WebApplicationFactory<Program> Start(string storagePath, string? webRoot = null, bool privateHttpUpstream = false)
+    private WebApplicationFactory<Program> Start(string storagePath, string? webRoot = null, bool privateHttpUpstream = false,
+        ThermostatCollectorTests.Provider? thermostatProvider = null, HttpMessageHandler? zipLookupHandler = null,
+        TimeProvider? clock = null)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -299,12 +510,20 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
                 builder.UseWebRoot(webRoot);
             }
             builder.ConfigureServices(services =>
+            {
+                if (thermostatProvider is not null)
+                    services.AddSingleton<Func<TccClient>>(() => new TccClient(thermostatProvider.CreateClient("tcc")));
+                if (zipLookupHandler is not null)
+                    services.AddHttpClient(nameof(IWeatherZipLookup)).ConfigurePrimaryHttpMessageHandler(() => zipLookupHandler);
+                if (clock is not null)
+                    services.AddSingleton(clock);
                 services.Configure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
                     options.Configuration = new OpenIdConnectConfiguration
                     {
                         Issuer = Issuer,
                         SigningKeys = { new X509SecurityKey(_certificate) },
-                    }));
+                    });
+            });
         });
         app.UseKestrel(options =>
         {

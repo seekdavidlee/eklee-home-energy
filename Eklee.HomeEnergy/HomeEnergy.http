@@ -37,3 +37,27 @@ Authorization: Bearer {{integrationKey}}
 ### Revoke a key without removing its metadata (204; 404 if absent)
 DELETE {{baseUrl}}/api/admin/integration-keys/{{keyId}}
 Authorization: Bearer {{adminAccessToken}}
+
+### Test the saved TCC account (200; starts polling if devices are found)
+POST {{baseUrl}}/api/admin/thermostats/test
+Authorization: Bearer {{adminAccessToken}}
+
+### Active-account readings with freshness and collector errors (200 as admin)
+GET {{baseUrl}}/api/admin/thermostats/recent-readings
+Authorization: Bearer {{adminAccessToken}}
+
+### Recent thermostat readings without sign-in (401)
+GET {{baseUrl}}/api/admin/thermostats/recent-readings
+
+### Look up weather locations by US ZIP code (200; does not save or start polling)
+GET {{baseUrl}}/api/admin/thermostats/weather-locations?zip=02108
+Authorization: Bearer {{adminAccessToken}}
+
+### Stop thermostat collection without changing the weather location (204)
+PUT {{baseUrl}}/api/admin/thermostats/collection
+Authorization: Bearer {{adminAccessToken}}
+Content-Type: application/json
+
+{
+  "enabled": false
+}
