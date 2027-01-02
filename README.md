@@ -198,7 +198,8 @@ cannot call any of these routes.
 
 ## HVAC runtime reports
 
-On the administrator **Dashboard**, select **Show HVAC runtime reports**.
+As the administrator, select **HVAC runtime reports** (`/hvac-runtime-reports`)
+in the top navigation between **Dashboard** and **Settings**.
 Pick a date and view that day's hourly buckets, its Monday-start week, or its
 calendar month. The report defaults to today's date in the home time zone.
 Skipped daylight-saving hours are omitted; repeated hours show their UTC

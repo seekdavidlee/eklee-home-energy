@@ -1,7 +1,6 @@
-import { Alert, Box, Button, CircularProgress, Paper, Stack, Typography } from '@mui/material';
+import { Alert, Box, CircularProgress, Paper, Stack, Typography } from '@mui/material';
 import { useEffect, useState } from 'react';
 import type { AdminFetch } from './auth';
-import { HvacReport } from './HvacReport';
 import { ThermostatReading, type ThermostatReadingValue } from './ThermostatReading';
 
 type History = {
@@ -19,7 +18,6 @@ type History = {
 export function Dashboard({ adminFetch, isAdmin }: { adminFetch: AdminFetch; isAdmin: boolean | undefined }) {
   const [history, setHistory] = useState<History>();
   const [failed, setFailed] = useState(false);
-  const [showReport, setShowReport] = useState(false);
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -77,11 +75,5 @@ export function Dashboard({ adminFetch, isAdmin }: { adminFetch: AdminFetch; isA
     {isAdmin && !failed && history?.error && <Alert severity="error">{history.error}</Alert>}
     {isAdmin && !failed && history?.weatherError && <Alert severity="warning">{history.weatherError}</Alert>}
     {content}
-    {isAdmin && <Box>
-      <Button aria-expanded={showReport} onClick={() => setShowReport(value => !value)}>
-        {showReport ? 'Hide HVAC runtime reports' : 'Show HVAC runtime reports'}
-      </Button>
-      {showReport && <HvacReport adminFetch={adminFetch} />}
-    </Box>}
   </Stack>;
 }

@@ -80,7 +80,7 @@ export function HvacReport({ adminFetch }: { adminFetch: AdminFetch }) {
   }
 
   return <Stack spacing={2}>
-    <Typography variant="h2">HVAC runtime reports</Typography>
+    <Typography variant="h1">HVAC runtime reports</Typography>
     <Typography>Estimated runtime only. Not metered energy or billed cost.</Typography>
     <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
       <label>Report date{' '}
@@ -128,7 +128,7 @@ export function HvacReport({ adminFetch }: { adminFetch: AdminFetch }) {
             Temperature markers share a scale across the selected thermostats; values are bucket averages in °C.
           </Typography>}
           {selected.map(device => <Paper key={device.id} variant="outlined" sx={{ p: 2 }}>
-            <Typography variant="h3">{device.name} (TCC {device.id})</Typography>
+            <Typography variant="h2">{device.name} (TCC {device.id})</Typography>
             <Typography>{device.total === null ? 'No runtime coverage for this period.'
               : `Estimated totals: ${runtimeText(device.total)}`}</Typography>
             <TableContainer>

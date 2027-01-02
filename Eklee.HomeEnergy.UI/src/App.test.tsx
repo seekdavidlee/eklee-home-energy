@@ -41,6 +41,19 @@ test('an unconfigured instance still shows connectivity without offering sign-in
   expect(screen.queryByRole('navigation')).toBeNull();
 });
 
+test('a signed-in non-admin cannot open a bookmarked HVAC runtime reports page', async () => {
+  const adminFetch = vi.fn(() => Promise.resolve(new Response(null, { status: 403 })));
+  vi.mocked(loadBrowserAuth).mockResolvedValue({
+    signedIn: true, adminFetch, signIn: vi.fn(), signOut: vi.fn(),
+  });
+  render(<MemoryRouter initialEntries={['/hvac-runtime-reports']}><App /></MemoryRouter>);
+
+  await screen.findByText('Administrator sign-in is required to view HVAC runtime reports.');
+  expect(screen.queryByRole('link', { name: 'HVAC runtime reports' })).toBeNull();
+  expect(screen.queryByLabelText('Report date')).toBeNull();
+  expect(adminFetch).toHaveBeenCalledExactlyOnceWith('/api/auth/session', { signal: expect.any(AbortSignal) });
+});
+
 test('the dashboard replaces connectivity with the saved readings for each thermostat', async () => {
   const fetch = vi.fn();
   vi.stubGlobal('fetch', fetch);
@@ -122,7 +135,19 @@ test('runtime reports compare selected thermostats and distinguish missing cover
   });
   render(<MemoryRouter><App /></MemoryRouter>);
 
-  fireEvent.click(await screen.findByRole('button', { name: 'Show HVAC runtime reports' }));
+  await screen.findByText('No thermostat configured.');
+  const nav = screen.getByRole('navigation', { name: 'Main navigation' });
+  expect(within(nav).getAllByRole('link').map(link => link.textContent))
+    .toEqual(['Dashboard', 'HVAC runtime reports', 'Settings']);
+  expect(screen.queryByRole('button', { name: /HVAC runtime reports/ })).toBeNull();
+  expect(screen.queryByLabelText('Report date')).toBeNull();
+  expect(adminFetch).not.toHaveBeenCalledWith(expect.stringContaining('/runtime-report'), expect.anything());
+
+  const reportLink = within(nav).getByRole('link', { name: 'HVAC runtime reports' });
+  fireEvent.click(reportLink);
+  expect(reportLink.getAttribute('aria-current')).toBe('page');
+  expect(screen.getByRole('heading', { name: 'HVAC runtime reports', level: 1 })).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: 'Dashboard' })).toBeNull();
   const downstairs = await screen.findByRole('table', { name: 'Downstairs (TCC 1) runtime and temperature' });
   expect(screen.getByText('Home time zone: America/Chicago')).toBeTruthy();
   expect(within(downstairs).getByText(/Cooling 0 min/)).toBeTruthy();
