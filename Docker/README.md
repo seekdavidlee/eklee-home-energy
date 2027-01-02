@@ -1,28 +1,33 @@
 ---
-title: Home Energy Docker preview on Ubuntu
-description: Run the Home Energy branch preview behind Docker-based Caddy with automatic image updates.
+title: Home Energy Docker previews on Ubuntu
+description: Run branch, release, and dev previews behind Docker-based Caddy with automatic image updates.
 ---
 
-Run one branch preview on an Ubuntu server using Docker Compose and a
-systemd user timer. Use the same Docker-based Caddy instance as Home
-Maintenance. Caddy serves public HTTPS and forwards requests to Home Energy
-over loopback or an optional shared Docker network.
+Run all three preview channels on one Ubuntu server using Docker Compose and
+a systemd user timer. Each channel has its own hostname and SQLite storage.
+Use the same Docker-based Caddy instance as Home Maintenance. Caddy serves
+public HTTPS and forwards requests over loopback or a shared Docker network.
+
+| Channel | Default image tag | Loopback upstream | Shared network upstream           |
+|---------|-------------------|-------------------|-----------------------------------|
+| Branch  | `preview-branch`  | `127.0.0.1:18084` | `home-energy-preview-branch:8080` |
+| Release | `preview-release` | `127.0.0.1:18085` | `home-energy-preview-release:8080` |
+| Dev     | `preview-dev`     | `127.0.0.1:18086` | `home-energy-preview-dev:8080` |
 
 ## Prepare the server
 
 1. Install Docker Engine and the Compose v2 plugin. Use an amd64 Ubuntu
    host and an operator account that already has Docker access. Run
    `docker login ghcr.io` as that same account if the package is private.
-2. Point a dedicated preview hostname at the existing Caddy server. The
-   preview publishes its HTTP port only on `127.0.0.1:18084`; confirm that
-   port is available. If Caddy cannot reach host loopback, use the optional
-   shared Docker network below.
+2. Point three distinct preview hostnames at the existing Caddy server.
+   Confirm that ports `18084` through `18086` are available for the previews.
+   If Caddy cannot reach host loopback, use the shared Docker network below.
 3. Follow the [deployment and sign-in requirements](../README.md#deployment-and-sign-in).
-   Use preview SPA and API registrations. Register the exact **SPA** redirect
-   URI, such as `https://branch-energy.example.com/`. Caddy manages the TLS
-   certificate for the preview hostname.
+   Use preview SPA and API registrations. Register each exact **SPA** redirect
+   URI, such as `https://branch-energy.example.com/`, on its configured
+   SPA registration. Caddy manages the TLS certificates.
 
-## Configure and start the preview
+## Configure and start the previews
 
 From the repository root on Ubuntu:
 
@@ -34,15 +39,28 @@ cp -n Docker/entra.env.example "$config_dir/entra.env"
 chmod 0600 "$config_dir/domains.env" "$config_dir/entra.env"
 ```
 
-### Optional branch settings
+Set `PREVIEW_BRANCH_DOMAIN`, `PREVIEW_RELEASE_DOMAIN`, and `PREVIEW_DEV_DOMAIN`
+in `domains.env` to your hostnames without ports. In `entra.env`, fill in
+the tenant ID, SPA application ID, API application ID, and administrator
+user object ID for each channel. Use the user's Object ID in the configured
+tenant, not an application or service principal ID. Use only non-secret
+settings in these files.
+
+Add the site blocks from [Caddyfile.example](./Caddyfile.example) to your
+existing Caddy configuration, replace the hostnames, and reload Caddy. Keep
+Caddy's HTTPS redirects enabled. The previews allow authentication on the
+private HTTP upstream without inspecting forwarded scheme headers. Never
+expose the upstream ports externally.
+
+### Optional settings
 
 Set `PREVIEW_PROXY_NETWORK=proxy` in `domains.env` if Caddy already joins
-that user-defined Docker network. Rerun setup, then set Caddy's upstream to
-`home-energy-preview-branch:8080` and reload Caddy. The reconciler attaches
-each replacement preview container to the network. Use only a trusted
-network: any attached container can reach the HTTP backend directly. If you
-change or unset the setting, disconnect the old network manually if the
-preview container has not been replaced.
+that user-defined Docker network. Rerun setup, then use the shared network
+upstreams in the table and reload Caddy. The reconciler attaches each
+replacement preview container to the network. Use only a trusted network:
+any attached container can reach the HTTP backends directly. If you change
+or unset the setting, disconnect the old network manually from any preview
+container that has not been replaced.
 
 Set `PREVIEW_BRANCH_DATA_DIR=/srv/home-energy-data-branch` to replace the
 named volume with an absolute host directory. If the directory is missing,
@@ -51,23 +69,24 @@ and owner `1654:1654`. Setup does not change an existing directory's
 ownership or permissions. Changing this setting does not migrate existing
 data; see [backup and restore](../README.md#backup-restore-and-upgrades).
 
-Edit `domains.env` with your hostname (without a port). Edit `entra.env` with your tenant ID, SPA
-application ID, API application ID, and the Entra user object ID of the sole
-administrator (`PREVIEW_BRANCH_ADMIN_OBJECT_ID`). Use the user's Object ID
-in the configured tenant, not an application or service principal ID. Use
-only non-secret settings in these files. Add the site block from
-[Caddyfile.example](./Caddyfile.example) to the existing Caddy configuration,
-replace its hostname, and reload Caddy. Keep Caddy's HTTPS redirects enabled.
-The preview allows authentication on its private HTTP upstream and does not
-inspect forwarded scheme headers. Never expose the upstream port externally.
-
-Before running setup, select a `PREVIEW_BRANCH_IMAGE` built from a revision that
-supports the private HTTP upstream and no longer requires a storage protection
-certificate. The browser uses no Entra client secret.
+Use `PREVIEW_BRANCH_IMAGE`, `PREVIEW_RELEASE_IMAGE`, or `PREVIEW_DEV_IMAGE`
+to pin a channel to a trusted tag or digest. Use an image that supports the
+private HTTP upstream and no longer requires a storage protection certificate.
 Do not use production TCC credentials for preview testing. Saving an account
 does not start collection, but a connection test that finds a thermostat
 starts polling. See [thermostat setup](../README.md#honeywell-tcc-thermostat-collection)
 for setup and data protection requirements.
+
+### Upgrade an existing preview
+
+Add the required `PREVIEW_RELEASE_*` and `PREVIEW_DEV_*` hostname and Entra
+settings to the existing configuration files before rerunning setup. Use the
+example files as a reference without overwriting the existing branch settings.
+Add the new Caddy sites. The branch keeps its existing port, storage, and
+optional proxy alias. If the branch image override points to `preview-release`
+or `preview-dev`, remove that override to return the branch deployment to
+`preview-branch`. The new channels start with empty data volumes.
+
 If upgrading from the original shared-network preview, remove `PREVIEW_CADDY_IP`.
 Keep `PREVIEW_PROXY_NETWORK` to continue using the shared network, or unset it
 and switch Caddy to `127.0.0.1:18084`.
@@ -98,6 +117,8 @@ For an existing deployment, keep the existing data volume. The new Compose
 file no longer mounts the `protection/` directory. Keep the original files
 with any pre-upgrade backup you intend to use for rollback.
 
+### Start and verify
+
 Run setup as the Docker operator, not with `sudo`. Enable lingering for that
 account so the timer can run after logout and at boot:
 
@@ -107,11 +128,10 @@ sudo loginctl enable-linger "$USER"
 systemctl --user status home-energy-preview.timer
 ```
 
-Check `/api/health` at the public HTTPS origin with `curl`, without
-disabling certificate verification. Open the same origin in your browser and
-verify Entra sign-in with a preview administrator. The internal container
-probe checks HTTP on loopback only; it does not verify public certificate
-trust or Entra sign-in.
+Check `/api/health` at each public HTTPS origin with `curl`, without
+disabling certificate verification. Verify Entra sign-in at each origin
+with its preview administrator. The internal probes check HTTP on loopback
+only; they do not verify public certificate trust or Entra sign-in.
 
 ## Update and troubleshoot
 
@@ -120,13 +140,18 @@ systemctl --user start home-energy-preview.service
 journalctl --user -u home-energy-preview.service -n 50 --no-pager
 ```
 
-Every five minutes the timer pulls `preview-branch`, the moving tag for
-the last promoted issue branch. Set `PREVIEW_BRANCH_IMAGE` to a trusted branch tag
-or digest to avoid switching branches. A failed pull leaves the existing
-container unchanged. A pulled image that fails startup or its health
-check is reported in the journal; there is no automatic rollback.
+Every five minutes the timer reconciles all three previews independently.
+The default tags track the last promoted issue branch (`preview-branch`),
+the highest versioned release branch (`preview-release`), and `main`
+(`preview-dev`). A failed pull leaves that channel's container unchanged
+without blocking the others. Startup and health check failures are
+reported in the journal; there is no automatic rollback. If the initial
+reconciliation fails, setup reports the failure and still enables the timer
+so it can retry.
 
-SQLite persists in the `home-energy-preview_preview-data` volume. Follow the
+SQLite persists in `home-energy-preview_preview-data` for branch (unless
+using a host directory), `home-energy-preview_preview-release-data` for
+release, and `home-energy-preview_preview-dev-data` for dev. Follow the
 [backup and restore procedure](../README.md#backup-restore-and-upgrades)
 before upgrading or rolling back. Disable the timer first if restoring a
 backup or taking an offline copy.
@@ -139,7 +164,7 @@ docker compose --env-file entra.env --env-file domains.env ps
 docker compose --env-file entra.env --env-file domains.env up -d --force-recreate --pull never --wait
 ```
 
-To stop the preview without deleting its data:
+To stop all previews without deleting their data:
 
 ```bash
 systemctl --user disable --now home-energy-preview.timer

@@ -1,5 +1,5 @@
 [Unit]
-Description=Pull and reconcile the Home Energy Docker branch preview
+Description=Pull and reconcile the Home Energy Docker previews
 
 [Service]
 Type=oneshot

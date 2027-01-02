@@ -3,7 +3,7 @@
 set -euo pipefail
 
 main() {
-  local script_dir install_dir unit_dir env_file compose_environment data_dir
+  local script_dir install_dir unit_dir env_file compose_environment data_dir status=0
   script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
   install_dir="${HOME}/.config/home-energy/docker-preview"
   unit_dir="${XDG_CONFIG_HOME:-${HOME}/.config}/systemd/user"
@@ -39,9 +39,10 @@ main() {
   systemctl --user daemon-reload
   if ! systemctl --user start home-energy-preview.service; then
     journalctl --user -u home-energy-preview.service -n 30 --no-pager >&2
-    exit 1
+    status=1
   fi
   systemctl --user enable --now home-energy-preview.timer
+  return "${status}"
 }
 
 main "$@"

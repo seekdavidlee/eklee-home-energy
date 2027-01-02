@@ -32,8 +32,9 @@ serves both the compiled UI and the API from the same origin.
 
 ## Deployment and sign-in
 
-For an Ubuntu branch preview with Docker-based Caddy and automatic image refresh,
-use the [Docker Compose setup](./Docker/README.md).
+To run branch, release, and dev previews side by side on Ubuntu with
+Docker-based Caddy and automatic image refresh, use the
+[Docker Compose setup](./Docker/README.md).
 
 To create or update the runtime SPA and API app registrations, sign in to Azure
 CLI as a user with Entra application permissions, then run:
