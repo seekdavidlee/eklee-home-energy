@@ -775,6 +775,56 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
         Assert.Equal(dashboard.Runtime.Devices, disabled.Runtime.Devices);
     }
 
+    /// <summary>Verifies that a dashboard read overlapping a settings change returns Problem Details.</summary>
+    [Fact]
+    public async Task GivenSettingsChangeDuringRuntimeRead_WhenDashboardRequested_ReturnsConflict()
+    {
+        var reports = new PausedHvacReports();
+        await using var app = Start(Path.Combine(_root.FullName, "feed-conflict"), reports: reports);
+        using var admin = CreateClient(app, isAdmin: true);
+        using var created = await admin.PostAsJsonAsync(KeysPath, new { name = "HomeApp feed" });
+        using var client = CreateClient(app);
+        client.DefaultRequestHeaders.Authorization = new("IntegrationKey",
+            (await ReadJsonAsync(created)).GetProperty("key").GetString());
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var dashboard = client.GetAsync(DashboardPath, deadline.Token);
+        try
+        {
+            await reports.Started.Task.WaitAsync(deadline.Token);
+            using var changed = await admin.PutAsJsonAsync("/api/admin/thermostats/account",
+                new { username = "test", password = "test-only" }, deadline.Token);
+            Assert.Equal(HttpStatusCode.NoContent, changed.StatusCode);
+        }
+        finally
+        {
+            reports.Resume.SetResult();
+        }
+
+        using var response = await dashboard;
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>(deadline.Token);
+        Assert.Equal(409, problem.GetProperty("status").GetInt32());
+        Assert.Equal("Thermostat settings changed while reading the dashboard. Retry the request.",
+            problem.GetProperty("detail").GetString());
+    }
+
+    private sealed class PausedHvacReports : IHvacReports
+    {
+        internal TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <inheritdoc/>
+        public async Task<HvacReportResponse> ReadAsync(DateOnly date, HvacPeriod period, TimeZoneInfo zone,
+            CancellationToken cancellationToken)
+        {
+            Started.SetResult();
+            await Resume.Task.WaitAsync(cancellationToken);
+            return new(date, zone.Id, [], [], []);
+        }
+    }
+
     /// <summary>Verifies the feed routes are documented in the development OpenAPI document.</summary>
     [Fact]
     public async Task GivenDevelopmentHost_WhenReadingOpenApi_IncludesAllFeedRoutes()
@@ -827,7 +877,7 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
 
     private WebApplicationFactory<Program> Start(string storagePath, string? webRoot = null, bool privateHttpUpstream = false,
         ThermostatCollectorTests.Provider? thermostatProvider = null, HttpMessageHandler? zipLookupHandler = null,
-        TimeProvider? clock = null, string? reportZone = null)
+        TimeProvider? clock = null, string? reportZone = null, IHvacReports? reports = null)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -859,6 +909,8 @@ public sealed partial class IntegrationEndpointsTests : IDisposable
                     services.AddHttpClient(nameof(IWeatherZipLookup)).ConfigurePrimaryHttpMessageHandler(() => zipLookupHandler);
                 if (clock is not null)
                     services.AddSingleton(clock);
+                if (reports is not null)
+                    services.AddSingleton(reports);
                 services.Configure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
                     options.Configuration = new OpenIdConnectConfiguration
                     {
