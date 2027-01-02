@@ -11,10 +11,13 @@ import { version } from '../package.json';
 import { loadBrowserAuth } from './auth';
 import { Dashboard } from './Dashboard';
 
+const HvacReport = lazy(async () => ({ default: (await import('./HvacReport')).HvacReport }));
 const Integrations = lazy(async () => ({ default: (await import('./Integrations')).Integrations }));
 const Thermostats = lazy(async () => ({ default: (await import('./Thermostats')).Thermostats }));
 const integrationsPath = '/settings/integrations';
 const thermostatsPath = '/settings/thermostats';
+const hvacReportPath = '/hvac-runtime-reports';
+const hvacReportAccessMessage = 'Administrator sign-in is required to view HVAC runtime reports.';
 const adminRequired = 'Administrator sign-in is required to view integrations.';
 const selected = { '&.active': { bgcolor: 'action.selected' } };
 
@@ -32,8 +35,8 @@ class SettingsBoundary extends Component<{ children: ReactNode; section: string 
   }
 }
 
-function AppLayout({ showSettings, signingOut, signOut, sessionError }: {
-  showSettings: boolean;
+function AppLayout({ isAdmin, signingOut, signOut, sessionError }: {
+  isAdmin: boolean;
   signingOut: boolean;
   signOut: () => void;
   sessionError: string;
@@ -51,7 +54,10 @@ function AppLayout({ showSettings, signingOut, signOut, sessionError }: {
     <Stack component="nav" aria-label="Main navigation" direction="row"
       sx={{ px: { xs: 2, sm: 3 }, py: 1, borderBottom: 1, borderColor: 'divider', flexWrap: 'wrap', gap: 1 }}>
       <Button component={NavLink} to="/" end startIcon={<HomeOutlined />} sx={selected}>Dashboard</Button>
-      {showSettings && <Button component={NavLink} to="/settings" startIcon={<SettingsOutlined />} sx={selected}>Settings</Button>}
+      {isAdmin && <>
+        <Button component={NavLink} to={hvacReportPath} end startIcon={<ThermostatOutlined />} sx={selected}>HVAC runtime reports</Button>
+        <Button component={NavLink} to="/settings" startIcon={<SettingsOutlined />} sx={selected}>Settings</Button>
+      </>}
     </Stack>
     <Container component="main" maxWidth="lg" sx={{ p: { xs: 2, sm: 3 }, flex: 1, minWidth: 0 }}>
       {sessionError && <Alert severity="error" sx={{ mb: 2 }}>{sessionError}</Alert>}
@@ -92,8 +98,10 @@ export function App() {
   const settingsIndex = useMatch('/settings');
   const integrations = useMatch(integrationsPath);
   const thermostats = useMatch(thermostatsPath);
+  const viewingHvacReport = useMatch(hvacReportPath);
   const viewingSettings = settingsIndex || integrations || thermostats;
   const settingsAccessMessage = thermostats ? 'Administrator sign-in is required to view thermostats.' : adminRequired;
+  const signedOutAccessMessage = viewingHvacReport ? hvacReportAccessMessage : viewingSettings ? settingsAccessMessage : '';
   const showSignedOutHealth = (session !== undefined || !!sessionError) && !session?.signedIn;
 
   useEffect(() => {
@@ -164,9 +172,18 @@ export function App() {
 
   return <Box sx={{ minHeight: '100svh', display: 'flex', flexDirection: 'column' }}>
     {session?.signedIn ? <Routes>
-      <Route element={<AppLayout showSettings={isAdmin === true} signingOut={interaction === 'signOut'} sessionError={sessionError}
+      <Route element={<AppLayout isAdmin={isAdmin === true} signingOut={interaction === 'signOut'} sessionError={sessionError}
         signOut={() => { void interact(session, 'signOut'); }} />}>
         <Route index element={<Dashboard adminFetch={session.adminFetch} isAdmin={isAdmin} />} />
+        <Route path={hvacReportPath} element={isAdmin ? <SettingsBoundary section="HVAC runtime reports" key="hvac-report">
+          <Suspense fallback={<CircularProgress size={24} aria-label="Loading HVAC runtime report" />}>
+            <HvacReport adminFetch={session.adminFetch} />
+          </Suspense>
+        </SettingsBoundary> : <Stack spacing={2}>
+          <Typography variant="h1">HVAC runtime reports</Typography>
+          {isAdmin === undefined ? <CircularProgress size={24} aria-label="Checking administrator access" />
+            : <Alert severity="warning">{hvacReportAccessMessage}</Alert>}
+        </Stack>} />
         <Route path="settings" element={isAdmin ? <SettingsLayout /> : <Stack spacing={2}>
           <Typography variant="h1">Settings</Typography>
           {isAdmin === undefined ? <CircularProgress size={24} aria-label="Checking administrator access" />
@@ -191,13 +208,13 @@ export function App() {
         <Typography variant="h1">Home Energy</Typography>
         {showSignedOutHealth && health}
         {error}
-        {viewingSettings && session !== undefined && <Alert severity="warning">{settingsAccessMessage}</Alert>}
+        {signedOutAccessMessage && session !== undefined && <Alert severity="warning">{signedOutAccessMessage}</Alert>}
         {session && <Button variant="contained" startIcon={<Login />} disabled={!!interaction}
           onClick={() => { void interact(session, 'signIn'); }}>
           {interaction === 'signIn' ? 'Opening sign-in...' : 'Sign in with Microsoft'}
         </Button>}
         {session === undefined && !sessionError && <CircularProgress size={24} aria-label="Loading sign-in" />}
-        {viewingSettings && <Button component={NavLink} to="/">Back to Home Energy</Button>}
+        {signedOutAccessMessage && <Button component={NavLink} to="/">Back to Home Energy</Button>}
       </Stack>
     </Container>}
     <Box component="footer" sx={{ mt: 'auto', p: 2, textAlign: 'center' }}>

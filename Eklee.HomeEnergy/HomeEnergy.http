@@ -49,6 +49,14 @@ Authorization: Bearer {{adminAccessToken}}
 ### Recent thermostat readings without sign-in (401)
 GET {{baseUrl}}/api/admin/thermostats/recent-readings
 
+### Estimated HVAC runtime and temperature for the selected Monday-start week (200 as admin)
+GET {{baseUrl}}/api/admin/thermostats/runtime-report?date=2026-11-01&period=weekly
+Authorization: Bearer {{adminAccessToken}}
+
+### Invalid runtime report date (400)
+GET {{baseUrl}}/api/admin/thermostats/runtime-report?date=2026-02-30
+Authorization: Bearer {{adminAccessToken}}
+
 ### Look up weather locations by US ZIP code (200; does not save or start polling)
 GET {{baseUrl}}/api/admin/thermostats/weather-locations?zip=02108
 Authorization: Bearer {{adminAccessToken}}

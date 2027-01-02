@@ -115,6 +115,12 @@ public sealed partial class IntegrationEndpointsTests
         var navigation = page.GetByRole(AriaRole.Navigation, new() { Name = "Main navigation" });
         await navigation.GetByRole(AriaRole.Link, new() { Name = "Dashboard" }).ClickAsync();
         await Expect(page.GetByText("No thermostat configured.", new() { Exact = true })).ToBeVisibleAsync();
+        var runtimeReports = navigation.GetByRole(AriaRole.Link, new() { Name = "HVAC runtime reports" });
+        await runtimeReports.ClickAsync();
+        await Expect(page).ToHaveURLAsync($"{origin}/hvac-runtime-reports");
+        await page.ReloadAsync();
+        await Expect(runtimeReports).ToHaveAttributeAsync("aria-current", "page");
+        await Expect(page.GetByText("No thermostat history is available for the current account.")).ToBeVisibleAsync();
         await navigation.GetByRole(AriaRole.Link, new() { Name = "Settings" }).ClickAsync();
         await Expect(page).ToHaveURLAsync($"{origin}/settings/integrations");
         await Expect(navigation.GetByRole(AriaRole.Link, new() { Name = "Settings" })).ToHaveAttributeAsync("aria-current", "page");

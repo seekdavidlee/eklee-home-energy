@@ -15,6 +15,9 @@ else
     Directory.CreateDirectory(keysPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 builder.Services.AddDataProtection().SetApplicationName("Eklee.HomeEnergy").PersistKeysToFileSystem(new DirectoryInfo(keysPath));
 builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<IHvacReports, HvacReports>();
+var reportZoneId = builder.Configuration["Thermostats:HomeTimeZone"];
+builder.Services.AddSingleton(reportZoneId is null ? TimeZoneInfo.Local : TimeZoneInfo.FindSystemTimeZoneById(reportZoneId));
 builder.Services.AddSingleton<ThermostatAccount>();
 builder.Services.AddSingleton<Func<TccClient>>(_ => () => new(TccClient.CreateHttpClient()));
 builder.Services.AddHttpClient(ThermostatCollector.WeatherClient, client =>
@@ -66,6 +69,7 @@ app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
 app.MapHomeEnergyAuth(browserAuth);
 app.MapIntegrationEndpoints();
 app.MapThermostatEndpoints();
+app.MapFallbackToFile("/hvac-runtime-reports", "index.html");
 app.MapFallbackToFile("/settings", "index.html");
 app.MapFallbackToFile("/settings/integrations", "index.html");
 app.MapFallbackToFile("/settings/thermostats", "index.html");
